@@ -33,9 +33,9 @@ class Episode:
         self.out.mkdir(parents=True, exist_ok=False)
         self.mode = mode
         self.config = config or {}
+        self.policy = Policy(self.out / "decisions", mode)
         self.sim = s = Sim(build(**self.config))
         self.bench = Bench(s)
-        self.policy = Policy(self.out / "decisions", mode)
         self.stage = 1
         self.frame_count = 0
         self.reports = []
@@ -154,7 +154,10 @@ def main():
     ap.add_argument("--kettle", nargs=2, type=float)
     args = ap.parse_args()
     config = {k: v for k, v in vars(args).items() if k in ("cup", "kettle", "filter_xy") and v}
-    episode = Episode(args.out, args.mode, config)
+    try:
+        episode = Episode(args.out, args.mode, config)
+    except FileNotFoundError as exc:
+        ap.error(str(exc))
     episode.run(args.through, args.window)
     if args.video:
         from record import record

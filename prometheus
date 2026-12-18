@@ -28,9 +28,6 @@ fi
 case "$mode" in
   watch) exec .venv/bin/python player.py demo/videos "$@" ;;
   local|gpt)
-    if [ "$mode" = gpt ]; then
-        command -v codex >/dev/null || { echo 'The gpt mode requires Codex CLI on PATH.' >&2; exit 1; }
-    fi
     window=(--window)
     options=()
     for option in "$@"; do

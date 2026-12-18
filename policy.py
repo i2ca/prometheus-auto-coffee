@@ -2,7 +2,9 @@
 
 import hashlib
 import json
+import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -85,10 +87,32 @@ def panel(renderer, d, stage, flow, points):
     return board
 
 
-def codex(image, prompt, schema):
+def resolve_codex() -> str:
+    """Prefer the standalone CLI, then check VS Code's bundled Linux x64 CLI."""
+    cli = shutil.which("codex")
+    if cli:
+        return os.path.abspath(cli)
+
+    # A normal terminal does not inherit VS Code's extension-specific PATH.
+    extensions = Path.home() / ".vscode" / "extensions"
+    installed = {}
+    for folder in extensions.glob("openai.chatgpt-*-linux-x64"):
+        match = re.fullmatch(r"openai\.chatgpt-(\d+(?:\.\d+)*)-linux-x64", folder.name)
+        binary = folder / "bin" / "linux-x86_64" / "codex"
+        if match and binary.is_file() and os.access(binary, os.X_OK):
+            installed[tuple(map(int, match[1].split(".")))] = binary
+    if installed:
+        return str(installed[max(installed)])
+    raise FileNotFoundError(
+        "Codex CLI was not found on PATH or in the OpenAI VS Code extension. "
+        "Install Codex CLI and run 'codex login', or use './prometheus local' offline."
+    )
+
+
+def codex(cli, image, prompt, schema):
     result = subprocess.run(
         [
-            "codex",
+            cli,
             "exec",
             "--no-subagents",
             "--ephemeral",
@@ -126,6 +150,9 @@ def dump(path, data):
 class Policy:
     def __init__(self, out, mode):
         self.out, self.mode = Path(out), mode
+        self.cli = resolve_codex() if mode == "gpt" else None
+        if self.cli:
+            print(f"Using Codex CLI at {self.cli}", flush=True)
         self.out.mkdir()
         self.history = []
         self.labels = {}
@@ -163,7 +190,7 @@ class Policy:
         stem.with_suffix(".txt").write_text(prompt)
         expected = list(ACTIONS)[step - 1]
         if self.mode == "gpt":
-            decision = codex(image, prompt, self.schema)
+            decision = codex(self.cli, image, prompt, self.schema)
         else:
             expected_kind = ACTIONS[expected][1]
             label = next((key for key, k in self.labels.items() if k == expected_kind), "hand")

@@ -50,6 +50,8 @@ New episodes use separate directories in `runs/`. The launcher leaves [the refer
 
 The reference episode uses the **Codex CLI** with an authenticated account that can access `gpt-6.3-astra`. The optional GPT mode makes eight calls, uses account quota and sends simulated camera panels, task instructions and the completed command history to the model. Inference pauses the simulation clock. The local mode and video playback work offline.
 
+Run `./prometheus gpt --video` from a regular terminal or VS Code. The simulator prints the selected Codex executable at startup. It first checks `PATH`. On Linux x86-64 it can also use the newest executable bundled with the OpenAI extension in `~/.vscode/extensions/`. If neither is available, install the standalone Codex CLI and run `codex login`.
+
 1. [Vision](vision.py) finds circular features by color and shape in a calibrated overhead RGB view. Letters identify targets on the camera panel.
 2. [The visual policy](policy.py) asks the model to select one command and target using that panel, the head camera, an external view and a close-up. See the [image before pouring](demo/decisions/07.png), [instructions](demo/decisions/07.txt) and [response](demo/decisions/07.json).
 3. [The runner](run.py) enforces the requested order and stops on incompatible choices or failed stage checks. [Motion skills](skills.py) generate the wrist paths. [The controller](engine.py) solves inverse kinematics and applies torque-limited proportional and derivative control. The model selects high-level commands. The controller computes the individual motor commands.
