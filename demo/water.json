@@ -1,0 +1,28 @@
+{
+  "source_ml": 588.0464010652673,
+  "filter_ml": 17.07964278290367,
+  "cloth_retained_ml": 5.0,
+  "coffee_retained_ml": 20.0,
+  "receiver_ml": 69.8739561518273,
+  "spilled_ml": 0.0,
+  "discharged_ml": 111.95359893473066,
+  "captured_ml": 111.95359893473066,
+  "flow_ml_s": 0.0,
+  "mass_balance_error_ml": -1.7053025658242404e-12,
+  "spout_m": [
+    0.3489314113698899,
+    0.05659589625169134,
+    1.173156798117105
+  ],
+  "jet_velocity_m_s": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "jet_hits_filter": false,
+  "jet_hit_m": [
+    0.3489314113698899,
+    0.05659589625169134,
+    0.99
+  ]
+}

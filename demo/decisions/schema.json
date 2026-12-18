@@ -1,0 +1,38 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "reach_mug",
+        "lift_mug",
+        "place_and_release",
+        "press_switch",
+        "reach_handle",
+        "lift_kettle",
+        "tilt_and_pour",
+        "return_upright",
+        "stop"
+      ]
+    },
+    "target": {
+      "type": "string",
+      "enum": [
+        "A",
+        "B",
+        "C",
+        "D",
+        "hand"
+      ]
+    },
+    "evidence": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "action",
+    "target",
+    "evidence"
+  ]
+}

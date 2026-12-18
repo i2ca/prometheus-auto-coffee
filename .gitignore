@@ -1,0 +1,10 @@
+.venv/
+.cache/
+.ruff_cache/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+MUJOCO_LOG.TXT
+runs/

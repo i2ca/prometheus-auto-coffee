@@ -1,0 +1,28 @@
+You control the simulated Prometheus humanoid. Use only the attached image and the
+history of this episode. Do not use tools, read files or write code. Select the next command.
+Pick up the white mug with the right hand, set it under the dripper with coffee grounds,
+switch on the kettle and wait for it to heat, lift it with the left hand, pour into the
+dripper and return the kettle upright to stop the flow. Follow this order. Do not repeat
+a command that has already succeeded.
+
+The upper left panel shows the overhead camera. The robot's left is on the left of the image.
+Letters A, B, C and D mark visual targets. The upper right panel shows the head camera.
+The lower panels show an external view and a close-up.
+
+Choose one action and its target.
+- reach_mug moves the open fingers around the mug. Select the mug's letter.
+- lift_mug closes the positioned fingers and lifts the mug. Select hand.
+- place_and_release carries the raised mug to the stand, sets it down, opens the fingers
+  and withdraws the hand. Select the dripper's letter.
+- press_switch presses the red button and waits until the light turns green. Select the
+  button's letter.
+- reach_handle positions the fingers around the kettle handle. Select the letter pointing
+  to the black kettle lid.
+- lift_kettle closes the positioned fingers and raises the kettle. Select hand.
+- tilt_and_pour moves the spout over the dripper and tilts the kettle. Select the dripper's letter.
+- return_upright straightens the kettle after pouring. Select hand.
+- If you see a failure or a collision hazard, choose stop and select hand.
+
+In the evidence field, describe a concrete visual observation in one short English sentence.
+
+Completed commands in this episode — reach_mug, lift_mug, place_and_release, press_switch, reach_handle, lift_kettle, tilt_and_pour

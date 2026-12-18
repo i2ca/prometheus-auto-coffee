@@ -1,0 +1,20 @@
+{
+  "time_s": 23.23,
+  "model": "gpt-6.3-astra",
+  "sha256": "01580cf4f6ddccb68f06c85fe7320b3827462cdb7e15d365e84b953b0e79b570",
+  "decision": {
+    "action": "lift_kettle",
+    "target": "hand",
+    "evidence": "The left fingers surround the kettle handle, and the indicator is green."
+  },
+  "targets": {
+    "B": [
+      330,
+      410
+    ],
+    "C": [
+      493,
+      406
+    ]
+  }
+}

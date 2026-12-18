@@ -1,0 +1,100 @@
+"""Verify the recorded observations, physical state log and six decoded MP4s."""
+
+import hashlib
+import itertools
+import json
+from argparse import ArgumentParser
+from contextlib import closing
+from pathlib import Path
+
+import numpy as np
+from imageio_ffmpeg import read_frames
+from PIL import Image
+
+from engine import build
+from policy import ACTIONS
+from video import FILENAMES, SIZE
+
+
+def check(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def validate(path):
+    report = json.loads((path / "report.json").read_text())
+    check(report["complete"] and report["commands"] == list(ACTIONS), "Incomplete episode")
+    for n, command in enumerate(report["commands"], 1):
+        stem = path / "decisions" / f"{n:02}"
+        decision = json.loads(stem.with_suffix(".json").read_text())
+        check(
+            decision["decision"]["action"] == command and report["model"] == decision["model"],
+            "The decision does not match the episode report.",
+        )
+        digest = hashlib.sha256(stem.with_suffix(".png").read_bytes()).hexdigest()
+        check(digest == decision["sha256"], "Observation panel checksum mismatch")
+    with (path / "frames.jsonl").open() as file:
+        rows = [json.loads(line) for line in file]
+    m = build(**report["config"])
+    check(len(rows) == report["frames"], "Incomplete motion log")
+    check(
+        np.allclose([r["info"]["time"] for r in rows], np.arange(1, len(rows) + 1) / report["fps"]),
+        "Discontinuous timestamps",
+    )
+    torque = np.array([r["tau"] for r in rows])
+    check(
+        np.isfinite(torque).all() and np.all(np.abs(torque) <= m.actuator_ctrlrange[:, 1] + 1e-6),
+        "Invalid torque",
+    )
+    check(np.isfinite([r["qpos"] for r in rows]).all(), "Invalid state")
+    check(
+        all(r["info"]["stage"] <= s["info"]["stage"] for r, s in itertools.pairwise(rows)),
+        "Stages are out of order.",
+    )
+    counts = [len(rows)]
+    for i in range(1, 6):
+        selection = [r for r in rows if r["info"]["stage"] == i]
+        check(selection and selection[-1]["info"]["passed"], f"Stage {i} did not pass.")
+        counts.append(len(selection))
+    check(
+        all(abs(r["flow"].get("mass_balance_error_ml", 0.0)) < 1e-6 for r in rows),
+        "Water balance error",
+    )
+    concatenated = []
+    next_frame = max(
+        range(len(rows)),
+        key=lambda k: (
+            rows[k]["flow"].get("flow_ml_s", 0.0) * (1 + rows[k]["flow"].get("receiver_ml", 0.0))
+        ),
+    )
+    for i, name in enumerate(FILENAMES):
+        hashes = []
+        with closing(
+            read_frames(str(path / "videos" / name), input_params=["-threads", "2"])
+        ) as stream:
+            meta = next(stream)
+            check(
+                meta["size"] == SIZE and meta["codec"] == "h264" and meta["fps"] == report["fps"],
+                name,
+            )
+            for idx, frame in enumerate(stream):
+                hashes.append(hashlib.sha256(frame).digest())
+                if i == 0 and idx == next_frame and not (path / "cover.png").exists():
+                    Image.frombytes("RGB", SIZE, frame).save(path / "cover.png")
+        check(len(hashes) == counts[i], f"Unexpected frame count in {name}")
+        print(f"{name}    {len(hashes)} frames")
+        if i == 0:
+            complete = hashes
+        else:
+            concatenated.extend(hashes)
+    check(concatenated == complete, "The decoded sequence differs from the concatenated clips.")
+    print(
+        "Verified the clips, commands, observation checksums, timestamps, sampled torques and water balance."
+    )
+
+
+if __name__ == "__main__":
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("path", type=Path)
+    args = parser.parse_args()
+    validate(args.path)

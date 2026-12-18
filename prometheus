@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd -- "$(dirname -- "$0")"
+export MUJOCO_GL="${MUJOCO_GL:-egl}"
+export OPENBLAS_NUM_THREADS=1
+mode="${1:-watch}"
+if [ $# -gt 0 ]; then shift; fi
+usage() {
+    cat <<'HELP'
+Usage: ./prometheus [command] [options]
+  watch [--stage 0-5]       Play the recorded demo (default)
+  local [--video]           Run the fixed sequence in a 3D window
+  gpt [--video]             Use Codex and GPT-6.3 Astra for visual decisions
+  verify [folder]           Check the videos and logs in an episode (default demo)
+  test                      Run the offline tests
+
+For local and gpt, add --headless to skip the window and --through N
+to stop after stage N. See README.md for placement options.
+HELP
+}
+case "$mode" in
+  -h|--help|help) usage; exit 0 ;;
+esac
+if [ ! -x .venv/bin/python ]; then
+    echo 'Missing .venv. Follow the installation steps in README.md.' >&2
+    exit 1
+fi
+case "$mode" in
+  watch) exec .venv/bin/python player.py demo/videos "$@" ;;
+  local|gpt)
+    if [ "$mode" = gpt ]; then
+        command -v codex >/dev/null || { echo 'The gpt mode requires Codex CLI on PATH.' >&2; exit 1; }
+    fi
+    window=(--window)
+    options=()
+    for option in "$@"; do
+        case "$option" in
+            --headless) window=() ;;
+            --mode*) echo "Choose the mode using the first argument." >&2; exit 2 ;;
+            *) options+=("$option") ;;
+        esac
+    done
+    dir="runs/$mode-$(date +%Y%m%d-%H%M%S-%N)"
+    echo "Saving the episode to $dir"
+    exec .venv/bin/python run.py "$dir" --mode "$mode" "${window[@]}" "${options[@]}" ;;
+  verify) exec .venv/bin/python verify.py "${1:-demo}" ;;
+  test) exec .venv/bin/python -m pytest -q "$@" ;;
+  *) usage >&2; exit 2 ;;
+esac

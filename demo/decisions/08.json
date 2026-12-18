@@ -1,0 +1,11 @@
+{
+  "time_s": 35.88,
+  "model": "gpt-6.3-astra",
+  "sha256": "845393db566dfa86da8958b697da297cac2eeab72e4bd14660ea573264453e44",
+  "decision": {
+    "action": "return_upright",
+    "target": "hand",
+    "evidence": "The tilted kettle is pouring a blue stream into the dripper above the white mug."
+  },
+  "targets": {}
+}

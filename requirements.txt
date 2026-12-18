@@ -1,0 +1,9 @@
+glfw==2.11.1
+imageio-ffmpeg==0.8.2
+mujoco==3.17.0
+numpy==2.5.5
+opencv-python-headless==5.1.0.95
+pillow==13.0.0
+pyopengl==4.0.0
+pytest==9.2.0
+scipy==1.18.1

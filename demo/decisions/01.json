@@ -1,0 +1,28 @@
+{
+  "time_s": 0.5,
+  "model": "gpt-6.3-astra",
+  "sha256": "9642e3712d61a30782825f7045ae017210775916f831b89f940eabca6c050daf",
+  "decision": {
+    "action": "reach_mug",
+    "target": "D",
+    "evidence": "The white mug labeled D sits beside the robot's open right hand."
+  },
+  "targets": {
+    "A": [
+      246,
+      492
+    ],
+    "B": [
+      330,
+      410
+    ],
+    "C": [
+      493,
+      406
+    ],
+    "D": [
+      670,
+      415
+    ]
+  }
+}

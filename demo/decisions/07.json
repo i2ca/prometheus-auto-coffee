@@ -1,0 +1,20 @@
+{
+  "time_s": 27.48,
+  "model": "gpt-6.3-astra",
+  "sha256": "b57880c5ab46f0ae6725075781cebc107fa6532192722c4f0e95d35f531e4efe",
+  "decision": {
+    "action": "tilt_and_pour",
+    "target": "C",
+    "evidence": "The left hand holds the raised kettle upright beside the grounds-filled dripper marked C."
+  },
+  "targets": {
+    "B": [
+      328,
+      402
+    ],
+    "C": [
+      493,
+      406
+    ]
+  }
+}

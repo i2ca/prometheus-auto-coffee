@@ -1,0 +1,28 @@
+{
+  "time_s": 6.16,
+  "model": "gpt-6.3-astra",
+  "sha256": "956f583aaae682fe2283beb3380dc23d73971464fd0f6705fd9419987e241f98",
+  "decision": {
+    "action": "place_and_release",
+    "target": "C",
+    "evidence": "The right hand holds the raised white mug beside the coffee-filled dripper marked C."
+  },
+  "targets": {
+    "A": [
+      246,
+      493
+    ],
+    "B": [
+      330,
+      410
+    ],
+    "C": [
+      493,
+      406
+    ],
+    "D": [
+      671,
+      423
+    ]
+  }
+}

@@ -1,0 +1,7 @@
+*.py text eol=lf
+*.md text eol=lf
+prometheus text eol=lf
+scene/assets/* binary
+*.mp4 binary
+*.png binary
+demo/frames.jsonl -diff -text

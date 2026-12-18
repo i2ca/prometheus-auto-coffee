@@ -1,0 +1,28 @@
+{
+  "time_s": 3.2,
+  "model": "gpt-6.3-astra",
+  "sha256": "4adf868adbff21f2396e03847bff90036a9dbe3c9811691d971e1c7a6330d80d",
+  "decision": {
+    "action": "lift_mug",
+    "target": "hand",
+    "evidence": "The right hand’s open fingers are positioned around the white mug."
+  },
+  "targets": {
+    "A": [
+      246,
+      492
+    ],
+    "B": [
+      330,
+      410
+    ],
+    "C": [
+      493,
+      406
+    ],
+    "D": [
+      670,
+      415
+    ]
+  }
+}
