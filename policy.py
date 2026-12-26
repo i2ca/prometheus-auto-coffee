@@ -1,19 +1,17 @@
 """A visual policy can only select bounded simulator primitives, never shell commands."""
 
 import hashlib
-import json
-import os
-import re
-import shutil
-import subprocess
 from pathlib import Path
 
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from camera import detail, snap, view
-from vision import coordinates, locate
+from engine import TABLE
+from gpt_cli import MODEL, codex, dump, resolve_codex
+from head_vision import Camera, measure, request
+from vision import coordinates, detect, locate
 
-MODEL = "gpt-6.3-astra"
 # Action, stage, RGB feature to refine from the model's selected target.
 ACTIONS = {
     "reach_mug": (1, "mug"),
@@ -87,81 +85,24 @@ def panel(renderer, d, stage, flow, points):
     return board
 
 
-def resolve_codex() -> str:
-    """Prefer the standalone CLI, then check VS Code's bundled Linux x64 CLI."""
-    cli = shutil.which("codex")
-    if cli:
-        return os.path.abspath(cli)
-
-    # A normal terminal does not inherit VS Code's extension-specific PATH.
-    extensions = Path.home() / ".vscode" / "extensions"
-    installed = {}
-    for folder in extensions.glob("openai.chatgpt-*-linux-x64"):
-        match = re.fullmatch(r"openai\.chatgpt-(\d+(?:\.\d+)*)-linux-x64", folder.name)
-        binary = folder / "bin" / "linux-x86_64" / "codex"
-        if match and binary.is_file() and os.access(binary, os.X_OK):
-            installed[tuple(map(int, match[1].split(".")))] = binary
-    if installed:
-        return str(installed[max(installed)])
-    raise FileNotFoundError(
-        "Codex CLI was not found on PATH or in the OpenAI VS Code extension. "
-        "Install Codex CLI and run 'codex login', or use './prometheus local' offline."
-    )
-
-
-def codex(cli, image, prompt, schema):
-    result = subprocess.run(
-        [
-            cli,
-            "exec",
-            "--no-subagents",
-            "--ephemeral",
-            "--skip-git-repo-check",
-            "--sandbox",
-            "read-only",
-            "-m",
-            MODEL,
-            "-c",
-            'model_reasoning_effort="medium"',
-            "--output-schema",
-            str(schema.resolve()),
-            "--image",
-            str(image.resolve()),
-            "--",
-            prompt,
-        ],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=150,
-    )
-    if result.returncode:
-        raise RuntimeError(f"Codex failed ({result.returncode})\n{result.stderr[-700:]}")
-    model = re.search(r"^model: (\S+)", result.stderr, re.MULTILINE)
-    if not model or model.group(1) != MODEL:
-        raise RuntimeError("Codex did not confirm the requested model for this run.")
-    return json.loads(result.stdout)
-
-
-def dump(path, data):
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-
-
 class Policy:
     def __init__(self, out, mode):
         self.out, self.mode = Path(out), mode
-        self.cli = resolve_codex() if mode == "gpt" else None
+        self.cli = resolve_codex() if mode in ("gpt", "head") else None
         if self.cli:
             print(f"Using Codex CLI at {self.cli}", flush=True)
         self.out.mkdir()
         self.history = []
         self.labels = {}
         self.schema = self.out / "schema.json"
-        dump(self.schema, SCHEMA)
+        if mode != "head":
+            dump(self.schema, SCHEMA)
 
     def command(self, renderer, d, stage, flow):
         step = len(self.history) + 1
         stem = self.out / f"{step:02}"
+        if self.mode == "head":
+            return self.head_command(renderer, d, stem, flow)
         rgb = snap(renderer, d, "mapa")
         # Assign letters to the first set of visible features from left to right.
         # Keep the same letters as the robot moves the objects.
@@ -218,5 +159,42 @@ class Policy:
             target = coordinates(points[label])
         elif label != "hand":
             raise RuntimeError("A hand-relative command requires the target hand.")
+        cup_xy = detect(rgb, "mug") if action == "place_and_release" else None
         self.history.append(action)
-        return action, target, rgb
+        return action, target, cup_xy
+
+    def head_command(self, renderer, d, stem, flow):
+        """Fixed skill sequence with GPT localization from one unmarked head image."""
+        action = list(ACTIONS)[len(self.history)]
+        kind = ACTIONS[action][1]
+        frame = snap(renderer, d, "head_camera", flow)
+        image = stem.with_suffix(".png")
+        Image.fromarray(frame).save(image)
+        targets = {}
+        xy = cup_xy = None
+        if kind:
+            kinds = [kind, "mug"] if action == "place_and_release" else [kind]
+            print(f"Locating {', '.join(kinds)} in the head camera...", flush=True)
+            reply = request(frame, kinds, stem, cli=self.cli)
+            camera = Camera.from_mujoco(d.model, d, frame.shape)
+            for name in kinds:
+                # The carried rim is above the bench. Use the commanded lift, never object state.
+                lift = 0.082 if name == "mug" and action == "place_and_release" else 0.0
+                targets[name] = measure(frame, name, reply, camera, TABLE, lift)
+            xy = np.asarray(targets[kind]["xy_m"])
+            if action == "place_and_release":
+                cup_xy = np.asarray(targets["mug"]["xy_m"])
+        decision = dict(action=action, target=kind or "hand")
+        log = dict(
+            time_s=round(d.time, 3),
+            model=MODEL if kind else None,
+            camera="head_camera",
+            command_source="fixed",
+            decision=decision,
+            targets=targets,
+            sha256=hashlib.sha256(image.read_bytes()).hexdigest(),
+        )
+        dump(stem.with_suffix(".json"), log)
+        print(len(self.history) + 1, decision, "XY (m)", xy, flush=True)
+        self.history.append(action)
+        return action, xy, cup_xy

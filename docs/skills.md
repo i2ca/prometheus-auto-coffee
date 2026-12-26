@@ -23,7 +23,7 @@ Use `--through N` to run the first N stages. A partial run has `complete: false`
 | Dripper | (0.340, −0.014) | (0.337, −0.018) |
 | Kettle | (0.335, 0.150) | (0.331, 0.152) |
 
-The table is 0.785 m above the floor. In the simulation frame, +X points forward from the robot, +Y points to its left, and +Z points up. These CLI coordinates set the initial scene. During operation, the controller estimates XY from a 960 × 720 orthographic RGB image at 1 mm per pixel. The visual detector assumes the current shapes, camera calibration and lighting.
+The table is 0.785 m above the floor. In the simulation frame, +X points forward from the robot, +Y points to its left, and +Z points up. These CLI coordinates set the initial scene. In the original `local` and `gpt` modes, the controller estimates XY from a 960 × 720 orthographic RGB image at 1 mm per pixel. [Head mode](head-vision.md) uses a perspective camera and separate projection geometry. The visual detector assumes the current shapes, camera calibration and lighting.
 
 ## Reuse the skills
 
@@ -79,7 +79,7 @@ The [checksums](../demo/SHA256SUMS) cover the reference artifacts. To verify the
 
 ## What to investigate before hardware trials
 
-- **Perception.** The policy uses an overhead RGB camera in addition to the head and external views. Measure calibration drift, occlusion and errors in the estimated object centers. Test whether the onboard cameras alone can support the same decisions.
+- **Perception.** The original GPT policy uses an overhead RGB camera in addition to the head and external views. The [head-camera experiment](head-vision.md) tests localization with one view. Measure calibration drift, occlusion and errors in the estimated object centers. Test whether the onboard cameras alone can support the same decisions.
 - **Contact and load.** The simulation sets the finger friction coefficient to 2 and uses torsional and rolling resistance. Peak numerical contact overlap was 0.82 mm. Five finger motors reached their simulated torque limits during parts of the reference episode. Review actuator duty, pinch force, grasp stability and camera-mount clearances with the hardware team. The simulated trajectories are specific to this model and workstation.
 - **Thermal and liquid assumptions.** The heater clock runs at 100× while energized. The kettle has a constant mechanical mass of 1 kg. The [liquid model](../kettle_liquid.py) starts with 700 mL and 10 g of grounds, caps the flow at 24 mL/s and uses a drainage coefficient of 1.6. It approximates a ballistic stream, retention and drainage. It omits sloshing, changing payload inertia and extraction chemistry.
 - **Scope.** The pelvis is fixed. The run ends with the kettle upright in the hand. Walking, balance, jar opening, dosing, replacing the kettle, failure recovery and hardware interlocks require separate work. This repository has no physical robot driver.

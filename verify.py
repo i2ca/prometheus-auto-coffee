@@ -27,8 +27,16 @@ def validate(path):
     for n, command in enumerate(report["commands"], 1):
         stem = path / "decisions" / f"{n:02}"
         decision = json.loads(stem.with_suffix(".json").read_text())
+        expected_model = report["model"]
+        if report["mode"] == "head":
+            kind = ACTIONS[command][1]
+            if kind is None:
+                expected_model = None
+            else:
+                check(kind in decision["targets"], "Missing head measurement")
+            check(decision["camera"] == "head_camera", "Incorrect camera")
         check(
-            decision["decision"]["action"] == command and report["model"] == decision["model"],
+            decision["decision"]["action"] == command and expected_model == decision["model"],
             "The decision does not match the episode report.",
         )
         digest = hashlib.sha256(stem.with_suffix(".png").read_bytes()).hexdigest()

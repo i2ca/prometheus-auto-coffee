@@ -1,7 +1,13 @@
-"""Planar RGB measurements in the calibrated, top-down camera of the workcell."""
+"""RGB localization. locate() uses the overhead view, locate_gpt() a perspective image.
+
+Use head_vision.measure() for calibrated head-camera XY. coordinates() only
+applies to the orthographic overhead camera.
+"""
 
 import cv2
 import numpy as np
+
+from head_vision import locate_gpt as locate_gpt
 
 cv2.setNumThreads(1)
 

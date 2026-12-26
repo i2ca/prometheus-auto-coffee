@@ -10,7 +10,6 @@ import skills
 from engine import TABLE, Sim, build, mj
 from monitor import Bench, tilt
 from policy import ACTIONS, MODEL, Policy, dump
-from vision import detect
 
 
 def reading(stage, b):
@@ -56,7 +55,11 @@ class Episode:
                 stage=self.stage,
                 passed=self.done and b.passed(self.stage),
                 metric=reading(self.stage, b),
-                policy="GPT-6.3 Astra + IK/PD" if self.mode == "gpt" else "Local + IK/PD",
+                policy={
+                    "gpt": "GPT-6.3 Astra + IK/PD",
+                    "head": "GPT-6.3 head vision + IK/PD",
+                    "local": "Local + IK/PD",
+                }[self.mode],
             )
             row = dict(
                 info=info,
@@ -72,14 +75,14 @@ class Episode:
             if self.window:
                 self.window.update(s, info, b.flow)
 
-    def execute(self, cmd, xy, rgb):
+    def execute(self, cmd, xy, cup_xy):
         s = self.sim
         if cmd == "reach_mug":
             skills.reach_cup(s, xy)
         elif cmd == "lift_mug":
             skills.lift_cup(s)
         elif cmd == "place_and_release":
-            skills.place_cup(s, xy, detect(rgb, "mug"))
+            skills.place_cup(s, xy, cup_xy)
         elif cmd == "press_switch":
             skills.press_switch(s, xy)
             s.wait(1.35, "Heat until automatic shutoff")
@@ -110,8 +113,8 @@ class Episode:
                     self.stage = stage
                     self.done = False
                     for _ in range(sum(v[0] == stage for v in ACTIONS.values())):
-                        cmd, xy, rgb = self.policy.command(renderer, s.d, stage, self.bench.flow)
-                        self.execute(cmd, xy, rgb)
+                        cmd, xy, cup_xy = self.policy.command(renderer, s.d, stage, self.bench.flow)
+                        self.execute(cmd, xy, cup_xy)
                     self.done = self.bench.passed(stage)
                     if self.done:
                         s.wait(0.56)
@@ -130,7 +133,7 @@ class Episode:
                 self.out / "report.json",
                 dict(
                     mode=self.mode,
-                    model=MODEL if self.mode == "gpt" else None,
+                    model=MODEL if self.mode in ("gpt", "head") else None,
                     config=self.config,
                     frames=self.frame_count,
                     fps=25,
@@ -145,7 +148,7 @@ class Episode:
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("out", type=Path)
-    ap.add_argument("--mode", choices=["local", "gpt"], default="local")
+    ap.add_argument("--mode", choices=["local", "gpt", "head"], default="local")
     ap.add_argument("--through", choices=range(1, 6), type=int, default=5)
     ap.add_argument("--video", action="store_true")
     ap.add_argument("--window", action="store_true")

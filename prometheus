@@ -11,10 +11,12 @@ Usage: ./prometheus [command] [options]
   watch [--stage 0-5]       Play the recorded demo (default)
   local [--video]           Run the fixed sequence in a 3D window
   gpt [--video]             Use Codex and GPT-6.3 Astra for visual decisions
+  head [--video]            Fixed sequence with GPT localization via head camera only
+  locate [--only mug]       Measure head-camera targets with GPT (no manipulation)
   verify [folder]           Check the videos and logs in an episode (default demo)
   test                      Run the offline tests
 
-For local and gpt, add --headless to skip the window and --through N
+For local, gpt and head, add --headless to skip the window and --through N
 to stop after stage N. See README.md for placement options.
 HELP
 }
@@ -27,7 +29,8 @@ if [ ! -x .venv/bin/python ]; then
 fi
 case "$mode" in
   watch) exec .venv/bin/python player.py demo/videos "$@" ;;
-  local|gpt)
+  locate) exec .venv/bin/python inspect_head.py "runs/locate-$(date +%Y%m%d-%H%M%S-%N)" "$@" ;;
+  local|gpt|head)
     window=(--window)
     options=()
     for option in "$@"; do

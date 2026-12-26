@@ -1,0 +1,241 @@
+[
+  {
+    "time_s": 0.5,
+    "model": "gpt-6.3-astra",
+    "camera": "head_camera",
+    "command_source": "fixed",
+    "decision": {
+      "action": "reach_mug",
+      "target": "mug"
+    },
+    "targets": {
+      "mug": {
+        "raw_uv": [
+          697,
+          357
+        ],
+        "confidence": 1.0,
+        "raw_xy_m": [
+          0.32284244760480807,
+          -0.1812242591598061
+        ],
+        "plane_z_m": 0.874,
+        "xy_m": [
+          0.32494244760480806,
+          -0.1810242591598061
+        ],
+        "uv": [
+          696.3411068723921,
+          354.7396142120525
+        ],
+        "support": 1.0
+      }
+    },
+    "sha256": "6164feb18660a317fedd111a48b266182be2b93e5564e0a1ef1c4f4c09133f69",
+    "reply": {
+      "mug": {
+        "visible": true,
+        "u": 697,
+        "v": 357,
+        "confidence": 100
+      }
+    }
+  },
+  {
+    "time_s": 6.16,
+    "model": "gpt-6.3-astra",
+    "camera": "head_camera",
+    "command_source": "fixed",
+    "decision": {
+      "action": "place_and_release",
+      "target": "grounds"
+    },
+    "targets": {
+      "grounds": {
+        "raw_uv": [
+          507,
+          266
+        ],
+        "confidence": 0.99,
+        "raw_xy_m": [
+          0.3348244186723591,
+          -0.01824395695018346
+        ],
+        "plane_z_m": 0.9865,
+        "xy_m": [
+          0.3369244186723591,
+          -0.01764395695018346
+        ],
+        "uv": [
+          506.0321727496876,
+          263.3788289613549
+        ],
+        "support": 0.984375
+      },
+      "mug": {
+        "raw_uv": [
+          740,
+          317
+        ],
+        "confidence": 0.99,
+        "raw_xy_m": [
+          0.3136402596223386,
+          -0.1810460572736194
+        ],
+        "plane_z_m": 0.956,
+        "xy_m": [
+          0.3157402596223386,
+          -0.18134605727361938
+        ],
+        "uv": [
+          739.8294124937211,
+          314.38265283667414
+        ],
+        "support": 1.0
+      }
+    },
+    "sha256": "e987b928735f37dbf721db09035e9eb77a83384b525b1ffd2df3839feb246e65",
+    "reply": {
+      "grounds": {
+        "visible": true,
+        "u": 507,
+        "v": 266,
+        "confidence": 99
+      },
+      "mug": {
+        "visible": true,
+        "u": 740,
+        "v": 317,
+        "confidence": 99
+      }
+    }
+  },
+  {
+    "time_s": 13.62,
+    "model": "gpt-6.3-astra",
+    "camera": "head_camera",
+    "command_source": "fixed",
+    "decision": {
+      "action": "press_switch",
+      "target": "switch"
+    },
+    "targets": {
+      "switch": {
+        "raw_uv": [
+          210,
+          466
+        ],
+        "confidence": 0.99,
+        "raw_xy_m": [
+          0.24679845592705457,
+          0.2353290115533595
+        ],
+        "plane_z_m": 0.812,
+        "xy_m": [
+          0.24799845592705458,
+          0.2361290115533595
+        ],
+        "uv": [
+          209.3707613365554,
+          464.65102901382926
+        ],
+        "support": 1.0
+      }
+    },
+    "sha256": "e241438e5d17b4d31eed605b8b83089a9c177c6f66561f4019631453ae47dba8",
+    "reply": {
+      "switch": {
+        "visible": true,
+        "u": 210,
+        "v": 466,
+        "confidence": 99,
+        "mount": "base",
+        "evidence": "Distinct raised red circular push-button on the black extension of the kettle base."
+      }
+    }
+  },
+  {
+    "time_s": 20.13,
+    "model": "gpt-6.3-astra",
+    "camera": "head_camera",
+    "command_source": "fixed",
+    "decision": {
+      "action": "reach_handle",
+      "target": "lid"
+    },
+    "targets": {
+      "lid": {
+        "raw_uv": [
+          222,
+          230
+        ],
+        "confidence": 0.99,
+        "raw_xy_m": [
+          0.32892183422505133,
+          0.15139916996341457
+        ],
+        "plane_z_m": 1.0310000000000001,
+        "xy_m": [
+          0.33122183422505136,
+          0.15189916996341457
+        ],
+        "uv": [
+          221.92795238282196,
+          226.87506394140823
+        ],
+        "support": 1.0
+      }
+    },
+    "sha256": "55acb77dff381a1b201658ce2646c784ce40ebd4417bfdf980df5e335a811b1c",
+    "reply": {
+      "lid": {
+        "visible": true,
+        "u": 222,
+        "v": 230,
+        "confidence": 99
+      }
+    }
+  },
+  {
+    "time_s": 27.48,
+    "model": "gpt-6.3-astra",
+    "camera": "head_camera",
+    "command_source": "fixed",
+    "decision": {
+      "action": "tilt_and_pour",
+      "target": "grounds"
+    },
+    "targets": {
+      "grounds": {
+        "raw_uv": [
+          507,
+          265
+        ],
+        "confidence": 0.99,
+        "raw_xy_m": [
+          0.3354535360658919,
+          -0.01794552369297301
+        ],
+        "plane_z_m": 0.9865,
+        "xy_m": [
+          0.3368535360658919,
+          -0.01834552369297301
+        ],
+        "uv": [
+          507.56036493391423,
+          263.24971931698485
+        ],
+        "support": 0.984375
+      }
+    },
+    "sha256": "1f3045ba0860b0170e13509e9e0495abcd7d48cf2d13518ac56fee23725bf389",
+    "reply": {
+      "grounds": {
+        "visible": true,
+        "u": 507,
+        "v": 265,
+        "confidence": 99
+      }
+    }
+  }
+]

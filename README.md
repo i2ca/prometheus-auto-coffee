@@ -42,11 +42,17 @@ If you already have Python 3.12 with venv, you can use `python3.12 -m venv .venv
 | `./prometheus local --through 2` | Stop after placing the mug under the dripper. |
 | `./prometheus local --headless --video` | Run and record a new episode without opening a window. |
 | `./prometheus gpt --video` | Ask GPT-6.3 Astra for visual decisions and record a new episode. |
+| `./prometheus locate` | Find five landmarks in a head image using GPT-6.3 and check errors against the simulated scene. |
+| `./prometheus head --video` | Run the fixed skill sequence using only the head camera for GPT localization and record the result. |
 | `./prometheus verify runs/EPISODE` | Check a complete new recording. Replace `runs/EPISODE` with the path printed at startup. |
 
 New episodes use separate directories in `runs/`. The launcher leaves [the reference episode](demo/) intact. To compare object placements or use a specific output directory, see [Running experiments](docs/skills.md#running-experiments).
 
-### How GPT controls the simulation
+### Head-camera localization
+
+Use the [head-camera guide](docs/head-vision.md) to test `vision.locate_gpt()`, inspect an existing photograph without moving the robot, or compare the results with simulated positions. The `head` mode sends five unmarked head-camera images to GPT-6.3 Astra in a complete episode. The control code estimates bench coordinates from the returned pixels, camera calibration and utensil dimensions. The real kettle has a handle-mounted switch. The simulation still uses a switch on its base. See the [annotated frame](demo/head/nominal.png) and [full head-mode simulation](demo/head/sequence.mp4).
+
+### How GPT controls the reference simulation
 
 The reference episode uses the **Codex CLI** with an authenticated account that can access `gpt-6.3-astra`. The optional GPT mode makes eight calls, uses account quota and sends simulated camera panels, task instructions and the completed command history to the model. Inference pauses the simulation clock. The local mode and video playback work offline.
 

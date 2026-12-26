@@ -1,0 +1,190 @@
+{
+  "source_revision": "61afdd5525e1996dc859b378e3f00029b3f3c14d",
+  "camera": "head_stereo_left 640x480 (ZED, wide view)",
+  "image": "lerobot-ext/wla/objetos_cafe/mesa_cafe.jpg",
+  "model": "gpt-6.3-astra",
+  "raw_reply": {
+    "mug": {
+      "visible": true,
+      "u": 351,
+      "v": 229,
+      "confidence": 98
+    },
+    "grounds": {
+      "visible": true,
+      "u": 359,
+      "v": 182,
+      "confidence": 96
+    },
+    "switch": {
+      "visible": false,
+      "u": -1,
+      "v": -1,
+      "confidence": 0,
+      "mount": "unknown",
+      "evidence": "No distinct ON/OFF actuator is discernible on the handle, body or base."
+    },
+    "handle_top": {
+      "visible": true,
+      "u": 473,
+      "v": 163,
+      "confidence": 92
+    },
+    "lid": {
+      "visible": true,
+      "u": 445,
+      "v": 147,
+      "confidence": 96
+    },
+    "jar": {
+      "visible": true,
+      "u": 272,
+      "v": 253,
+      "confidence": 95
+    }
+  },
+  "inside_annotated_box": [
+    "mug",
+    "jar",
+    "grounds",
+    "lid"
+  ],
+  "negative_image": "lerobot-ext/wla/execucoes/real_ep0/obs_0000.npz",
+  "negative_array": "observation__images__cam_left_high",
+  "negative_reply": {
+    "mug": {
+      "visible": false,
+      "u": -1,
+      "v": -1,
+      "confidence": 0
+    },
+    "grounds": {
+      "visible": false,
+      "u": -1,
+      "v": -1,
+      "confidence": 0
+    },
+    "switch": {
+      "visible": false,
+      "u": -1,
+      "v": -1,
+      "confidence": 0,
+      "mount": "unknown",
+      "evidence": "No distinct kettle switch or lever is visible."
+    },
+    "handle_top": {
+      "visible": false,
+      "u": -1,
+      "v": -1,
+      "confidence": 0
+    },
+    "lid": {
+      "visible": false,
+      "u": -1,
+      "v": -1,
+      "confidence": 0
+    },
+    "jar": {
+      "visible": false,
+      "u": -1,
+      "v": -1,
+      "confidence": 0
+    }
+  },
+  "kettle_video": {
+    "author": "LCAD/UFES",
+    "source": "https://huggingface.co/datasets/LCAD-UFES/prometheus-g1-dex3-kettle-switch-tactile/blob/351f735934bac761679ba05bd1644778c61be50f/videos/observation.images.head_stereo_left/chunk-000/file-000.mp4",
+    "license": "cc-by-4.0",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "revision": "351f735934bac761679ba05bd1644778c61be50f",
+    "frame_rate_hz": 30,
+    "observations": [
+      {
+        "frame": 0,
+        "reply": {
+          "mug": {
+            "visible": true,
+            "u": 334,
+            "v": 236,
+            "confidence": 76
+          },
+          "grounds": {
+            "visible": true,
+            "u": 335,
+            "v": 189,
+            "confidence": 97
+          },
+          "switch": {
+            "visible": false,
+            "u": -1,
+            "v": -1,
+            "confidence": 0,
+            "mount": "unknown",
+            "evidence": "No distinct ON/OFF actuator is discernible on the handle, body or base."
+          },
+          "handle_top": {
+            "visible": true,
+            "u": 463,
+            "v": 154,
+            "confidence": 91
+          },
+          "lid": {
+            "visible": true,
+            "u": 436,
+            "v": 140,
+            "confidence": 96
+          },
+          "jar": {
+            "visible": true,
+            "u": 261,
+            "v": 257,
+            "confidence": 85
+          }
+        }
+      },
+      {
+        "frame": 240,
+        "reply": {
+          "mug": {
+            "visible": true,
+            "u": 345,
+            "v": 237,
+            "confidence": 95
+          },
+          "grounds": {
+            "visible": true,
+            "u": 348,
+            "v": 188,
+            "confidence": 97
+          },
+          "switch": {
+            "visible": false,
+            "u": -1,
+            "v": -1,
+            "confidence": 0,
+            "mount": "unknown",
+            "evidence": "No distinct ON/OFF actuator is discernible on the handle, body or base."
+          },
+          "handle_top": {
+            "visible": true,
+            "u": 478,
+            "v": 159,
+            "confidence": 86
+          },
+          "lid": {
+            "visible": true,
+            "u": 451,
+            "v": 141,
+            "confidence": 93
+          },
+          "jar": {
+            "visible": true,
+            "u": 270,
+            "v": 255,
+            "confidence": 91
+          }
+        }
+      }
+    ]
+  }
+}
