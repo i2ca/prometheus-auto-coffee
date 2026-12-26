@@ -4,6 +4,7 @@ import mujoco as mj
 import numpy as np
 
 from engine import TABLE
+from handle import HandleSensor
 from kettle_heater import KettleHeater
 from kettle_liquid import KettleWater
 from skills import LIP
@@ -19,6 +20,8 @@ class Bench:
         self.m = m = sim.m
         self.d = d = sim.d
         self.cup, self.jar, self.filter = (d.body(n) for n in ("copo", "chaleira", "coador"))
+        self.handle = HandleSensor(sim.m, sim.d)
+        self.grip = self.handle.read()
         self.base = d.body("base_eletrica")
         self.button = m.geom("botao").id
         self.stroke = d.joint("curso").qpos
@@ -103,11 +106,10 @@ class Bench:
             and self.cup.xmat[8] > 0.985
             else 0.0
         )
+        self.grip = self.handle.read()
         self.jar_held = (
             self.jar_held + dt
-            if self.jar.xpos[2] > TABLE + 0.09
-            and self.fingers("left", "chaleira") >= 2
-            and not jar_seated
+            if self.jar.xpos[2] > TABLE + 0.09 and self.grip.wrapped and not jar_seated
             else 0.0
         )
         self.seated = (
@@ -178,6 +180,10 @@ class Bench:
             temp_C=round(self.heat.temperature_C, 2),
             lift_mm=round((self.jar.xpos[2] - TABLE - 0.015) * 1000, 2),
             jar_fingers=self.fingers("left", "chaleira"),
+            handle_fingers=self.grip.fingers,
+            palm_on_handle=self.grip.palm,
+            fingers_through_handle=self.grip.through,
+            wrapped_s=round(self.jar_held, 3),
             jar_deg=round(tilt(self.jar), 2),
             max_deg=round(self.max_tilt, 2),
             spout_max_mm=round(1000 * self.max_tip_error, 2),

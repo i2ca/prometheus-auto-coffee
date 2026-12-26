@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 import skills
-from engine import IDENTITY, Sim, build, rot
+from engine import HAND, IDENTITY, Sim, build, rot
 from kettle_heater import KettleHeater
 from kettle_liquid import KettleWater
 from monitor import Bench
@@ -68,13 +68,57 @@ def test_button_travel_and_pocket():
 def test_handle_and_tilt():
     s = Sim()
     b = Bench(s)
-    s.hook = b.update
+    jar_geoms = {i for i, body in enumerate(s.m.geom_bodyid) if body == b.jar.id}
+    hand_geoms = {
+        i for i, name in enumerate(b.names) if name.startswith(("left_hand_", "left_wrist_"))
+    }
+    touched = set()
+
+    def observe(sim):
+        b.update(sim)
+        for i, j in sim.d.contact.geom:
+            if i in hand_geoms and j in jar_geoms:
+                touched.add(j)
+            if j in hand_geoms and i in jar_geoms:
+                touched.add(i)
+        if b.jar.xpos[2] > 0.89:
+            assert b.grip.through
+
+    s.hook = observe
     s.wait(0.5)
+    assert not b.grip.wrapped
     skills.pick_kettle(s, [0.335, 0.15])
+    assert b.grip.wrapped and b.grip.fingers == 3
     assert b.jar_held > 0.5 and b.fingers("left", "chaleira") == 3
     skills.pour(s, [0.34, -0.014], hold=1.8)
+    assert touched == {s.m.geom("chaleira_alca_v").id}
+    assert b.grip.wrapped and b.jar_held > 0.5
     assert 60 < b.max_tilt < 70
     assert b.water.captured_ml > 20 and b.max_tip_error < 0.01
     assert not b.prohibited
     # Without the receiver or heater the full task must not be accepted.
     assert not b.passed(5)
+
+
+def test_incomplete_wrap_stops_before_lift():
+    s = Sim()
+    b = Bench(s)
+    s.hook = b.update
+    s.wait(0.5)
+    # Simulate a biased estimate of the lid center. Two fingers touch the
+    # handle but the thumb does not oppose them.
+    skills.reach_handle(s, [0.343, 0.151])
+    wrist = s.pose("left")[0]
+    with pytest.raises(RuntimeError, match="Stopped before lift"):
+        skills.lift_kettle(s)
+    np.testing.assert_allclose(s.pose("left")[0], wrist)
+    assert b.grip.fingers == 2 and b.has("chaleira", "base_eletrica")
+    assert not b.jar_held
+
+
+def test_handle_joint_targets_within_limits():
+    m = build()
+    lower, upper = m.jnt_range[HAND["left"]].T
+    hand = skills.HANDLE_PATH[:, 4:]
+    for pose in [*hand, hand[-1] + skills.PRELOAD]:
+        assert np.all((lower <= pose) & (pose <= upper))

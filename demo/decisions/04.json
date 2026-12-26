@@ -1,11 +1,11 @@
 {
   "time_s": 13.62,
   "model": "gpt-6.3-astra",
-  "sha256": "ed71b646608b1bbd97e35d0b16f984d4327b0aa789a9ace897bfdcf584f1c5b7",
+  "sha256": "5ba201f0293ee3fae9d5436dd971e0c839d4a91b8a1cec653bd0b16380204126",
   "decision": {
     "action": "press_switch",
     "target": "A",
-    "evidence": "The white mug is under the dripper, and A marks the red kettle button."
+    "evidence": "The white mug is under the dripper, and A marks the red kettle switch."
   },
   "targets": {
     "A": [

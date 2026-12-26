@@ -1,6 +1,6 @@
 # Prometheus Auto Coffee
 
-Prometheus, I2CA’s Unitree G1 with Dex3 hands, makes pour-over coffee at a prepared workstation in MuJoCo. This repository implements five reusable manipulation skills for our research toward **Wozniak’s Coffee Test**. A full run takes 40.14 seconds of simulated time.
+Prometheus, I2CA’s Unitree G1 with Dex3 hands, makes pour-over coffee at a prepared workstation in MuJoCo. This repository implements five reusable manipulation skills for our research toward **Wozniak’s Coffee Test**. The recorded five-skill run takes 41.54 seconds of simulated time.
 
 [**Watch the full sequence**](demo/videos/00-sequence.mp4) · [Original project request](docs/initial-prompt.md) · [Skill guide](docs/skills.md) · [Sources and wikis](docs/sources.md)
 
@@ -13,10 +13,16 @@ Prometheus, I2CA’s Unitree G1 with Dex3 hands, makes pour-over coffee at a pre
 | Pick up the mug | The right hand lifted the mug 79.62 mm with three fingers in contact. | [Mug](demo/videos/01-mug.mp4) |
 | Place it under the dripper | After release, the center of the mug was 3.30 mm from the filter axis. | [Placement](demo/videos/02-dripper.mp4) |
 | Switch on the kettle | The left hand pressed the button 5.63 mm with a peak contact force of 1.14 N. The heater reached automatic cutoff. | [Switch](demo/videos/03-switch.mp4) |
-| Pick up the kettle | Three fingers lifted the kettle 184.41 mm clear of its base. | [Kettle](demo/videos/04-kettle.mp4) |
-| Pour into the dripper | The kettle reached 65.49° of tilt. The stream hit the filter for 5.18 s before the robot returned the kettle upright. | [Pour](demo/videos/05-pour.mp4) |
+| Pick up the kettle | The left hand wrapped around the handle and lifted the kettle 185.52 mm. The palm and three fingers touched the handle. | [Kettle](demo/videos/04-kettle.mp4) |
+| Pour into the dripper | The kettle reached 66.59° of tilt. The stream hit the filter for 5.32 s before the robot returned the kettle upright. | [Pour](demo/videos/05-pour.mp4) |
 
-The liquid model recorded **69.87 mL in the mug** at the end of the run. Of the 111.95 mL poured, 17.08 mL remained in the filter, 20 mL in the grounds and 5 mL in the cloth. The model recorded zero spillage. The [water balance](demo/water.json) and [stage measurements](demo/report.json) contain the underlying values.
+The liquid model recorded **75.26 mL in the mug** at the end of the run. Of the 123.31 mL poured, 23.05 mL remained in the filter, 20 mL in the grounds and 5 mL in the cloth. The model recorded zero spillage. The [water balance](demo/water.json) and [stage measurements](demo/report.json) contain the underlying values.
+
+### How the hand holds the kettle
+
+In the [stage 4 close-up](demo/videos/04-kettle.mp4), the index and middle fingers curl through the opening. The thumb closes from the opposite side and seats the handle against the palm. The inset highlights the handle in orange and the fingers in blue, then shows the thumb from the other side. These colors are used only in playback. Run `./prometheus watch --stage 4` to inspect the grasp offline.
+
+The [handle check](handle.py) stops the simulation before lifting if any of the three fingers or the palm misses the handle, or if the index and middle fingers fail to pass through the opening. The [grasp guide](docs/skills.md#kettle-handle-grasp) explains the geometric assumptions and how the simulator checks the grip while pouring.
 
 ## Run from a fresh clone
 
@@ -62,7 +68,7 @@ The default is still all five robot stages. With this selection the robot skips 
 
 ### Head-camera localization
 
-Use the [head-camera guide](docs/head-vision.md) to test `vision.locate_gpt()`, inspect an existing photograph without moving the robot, or compare the results with simulated positions. The `head` mode sends five unmarked head-camera images to GPT-6.3 Astra in a complete episode. The control code estimates bench coordinates from the returned pixels, camera calibration and utensil dimensions. The real kettle has a handle-mounted switch. The simulation still uses a switch on its base. See the [annotated frame](demo/head/nominal.png) and [full head-mode simulation](demo/head/sequence.mp4).
+Use the [head-camera guide](docs/head-vision.md) to test `vision.locate_gpt()`, inspect an existing photograph without moving the robot, or compare the results with simulated positions. The `head` mode sends five unmarked head-camera images to GPT-6.3 Astra when the robot performs all five stages, or four with human assistance. The control code estimates bench coordinates from the returned pixels, camera calibration and utensil dimensions. The real kettle has a handle-mounted switch. The simulation still uses a switch on its base. See the [annotated frame](demo/head/nominal.png) and [head-mode simulation with assisted heating](demo/head/sequence.mp4).
 
 ### How GPT controls the reference simulation
 
@@ -77,7 +83,7 @@ Run `./prometheus gpt --video` from a regular terminal or VS Code. The simulator
 
 ### Reproducibility and hardware scope
 
-The [recorded states](demo/frames.jsonl) span one continuous run. The two-camera videos use MuJoCo framebuffers reconstructed from those states. The verifier compares all 1,003 decoded frames of the five clips against the sequence, checks the observation hashes and validates the sampled torques, timestamps and water balance.
+The [recorded states](demo/frames.jsonl) span one continuous run. The two-camera videos use MuJoCo framebuffers reconstructed from those states. The verifier compares all 1,038 decoded frames of the five clips against the sequence, checks the observation hashes and validates the sampled torques, timestamps and water balance.
 
 The [local repeat](demo/validation/local-repeat.json) reproduced the same sampled motion. A [second arrangement](demo/validation/shifted.json) also passed all five stages. These are two prepared layouts. The robot has a fixed pelvis, the dripper starts with grounds, the kettle starts with water and the coffee jar stays closed. The results do not demonstrate operation in an unfamiliar kitchen.
 

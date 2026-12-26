@@ -1,7 +1,7 @@
 {
   "time_s": 6.16,
   "model": "gpt-6.3-astra",
-  "sha256": "956f583aaae682fe2283beb3380dc23d73971464fd0f6705fd9419987e241f98",
+  "sha256": "0e74f299bacfcded2136c3b5e2ec3b6439bd67a8332fdf44c6af1399c8655179",
   "decision": {
     "action": "place_and_release",
     "target": "C",

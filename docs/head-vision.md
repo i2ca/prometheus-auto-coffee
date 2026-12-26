@@ -18,11 +18,14 @@ Run these from the repository root. Each command uses an authenticated Codex CLI
 # Use one visual estimate to pick up a repositioned mug.
 ./prometheus head --through 1 --cup .330 -.160
 
-# Run the full experiment. Use --headless to skip the window.
+# Reproduce the recording with a simulated human switching on the kettle.
+./prometheus head --video --stages 1,2,4,5
+
+# Run all five robot stages in a shifted layout. Use --headless to skip the window.
 ./prometheus head --video --cup .325 -.181 --filter-xy .337 -.018 --kettle .331 .152
 ```
 
-In `head` mode the five model calls locate the mug, the dripper and raised mug together, the switch, the kettle lid, and the dripper again. The three hand-relative actions use the existing wrist trajectory. Each required landmark must pass validation before its skill starts. The videos use external cameras for playback only. The original `gpt` mode still uses the overhead detector to mark targets and asks GPT to choose commands.
+With assisted heating, the controller skips the switch observation and makes four calls. With all five robot stages in `head` mode the five model calls locate the mug, the dripper and raised mug together, the switch, the kettle lid, and the dripper again. The three hand-relative actions use the existing wrist trajectory. Each required landmark must pass validation before its skill starts. The videos use external cameras for playback only. The original `gpt` mode still uses the overhead detector to mark targets and asks GPT to choose commands.
 
 ## Inspect a photograph
 
@@ -52,7 +55,7 @@ The [team's equipment notes](https://github.com/i2ca/UnifoLM-WLA-Prometheus/blob
 
 In the coffee photograph, the model placed the top of the handle at (473, 163). In frames 0 and 240 of the [LCAD/UFES kettle-switch recording](https://huggingface.co/datasets/LCAD-UFES/prometheus-g1-dex3-kettle-switch-tactile/blob/351f735934bac761679ba05bd1644778c61be50f/videos/observation.images.head_stereo_left/chunk-000/file-000.mp4) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), it reported (463, 154) and (478, 159). We decoded these two left-head frames to RGB without cropping or scaling. In all three images the model declined to identify a distinct power switch. The video frames also contain two mugs. The model selected one despite the ambiguity.
 
-These images give a limited check of recognition. The boxes provide no ground truth for the exact rim centers, depth or grasp accuracy. The real and simulated kettle handles also face different directions. The current grasp assumes a particular handle orientation.
+These images give a limited check of recognition. The boxes provide no ground truth for the exact rim centers, depth or grasp accuracy. The real and simulated kettle handles also face different directions. The [wrap grasp](skills.md#kettle-handle-grasp) assumes that the handle faces +Y. The simulator checks the palm and finger contacts before lifting. A lid center alone does not establish the orientation or clearance of the real handle.
 
 ## Reuse in Python
 
@@ -74,6 +77,6 @@ To query several landmarks with one call, use `reply = head_vision.request(frame
 
 [Head vision](../head_vision.py) uses the head-camera intrinsics and pose at capture time. It intersects a ray through each pixel with a horizontal plane at the expected feature height. The model sees the unmarked RGB image and the request. It receives no depth, object positions or overhead views. The [edge fit](../rim_fit.py) projects a circle of known radius into the image and searches near the GPT point for the best alignment with RGB edges. It rejects ambiguous matches, weak or clipped rims and corrections over 24 mm. There is no fallback to the color detector. The system samples before skills and does not continuously track a moving object. For placement, the estimated rim height includes the commanded 82 mm lift.
 
-In two static simulated views ([nominal](../demo/head/nominal.json) and [displaced](../demo/head/shifted.json)), the ten points had a mean pixel error of 2.97 px. Mean planar error was 3.09 mm after projection and 0.21 mm after the edge fit. The [diagnostic](../inspect_head.py) reads simulated object centers only after saving estimates. The separate [five-stage simulation](../demo/head/observations.json) used the positions in the full experiment command above and collected 69.70 mL. These measurements depend on the prepared scene.
+In two static simulated views ([nominal](../demo/head/nominal.json) and [displaced](../demo/head/shifted.json)), the ten points had a mean pixel error of 2.97 px. Mean planar error was 3.09 mm after projection and 0.21 mm after the edge fit. The [diagnostic](../inspect_head.py) reads simulated object centers only after saving estimates. In the [assisted run](../demo/head/observations.json), the model localized the utensils from four head images. The [simulator](../demo/head/report.json) measured 185.11 mm of lift, palm and three-finger contact on the handle, 66.88° peak tilt, 75.82 mL collected and zero modeled spillage. These measurements depend on the prepared scene.
 
 For an actual camera, the image must be rectified and registered to the robot frame. The `Camera` class accepts a 3 × 3 intrinsic matrix, the camera origin in meters and a rotation with world-frame columns for camera right, down and forward. A single pixel defines a ray. Metric positioning needs verified feature heights and sizes or a depth measurement such as calibrated stereo. Check errors against independent ground truth before considering any physical trials. The supplied `RIMS` values describe the simulator assets.

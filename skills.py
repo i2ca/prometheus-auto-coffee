@@ -1,45 +1,78 @@
 """Dex3 grasp, placement, switch and pouring skills for the Ψ0 coffee scene."""
 
 from engine import CLOSE, IDENTITY, MUG_OFFSET, OPEN, TABLE, A, np, rot
+from handle import HandleSensor
 
-# G1 MJCF joint order follows the thumb, middle finger and index finger.
-# The grasp fit minimizes fingertip gaps and deviations from opposing surface
-# normals while keeping the fingers clear of the kettle body and crossbars.
-SHAPE = A([-0.17993, 0.21948, 0.83612, -0.80877, -1.13649, -0.86399, -0.97610])
-# Loaded PD target. The offset from the initial hand shape comes from
-# J^T f / kp with opposing forces of 19 N and 2 x 9.5 N, using kp = 12.
-PINCH = A([-0.171958, 0.339657, 0.884910, -0.873068, -1.169357, -0.927894, -1.007625])
-# Wrist offset from the kettle origin with the handle facing +Y.
-OFFSET = A([-0.125056, 0.170049, 0.139793])
+# Collision-checked waypoints for the +Y handle. Each row gives the wrist
+# offset from the kettle in mm, yaw in degrees, then seven Dex3 angles in
+# radians (thumb, middle, index). The last row is the fit_grasp.py solution.
+# The intermediate poses let the fingertips pass the bar on opposite sides
+# before curling into the narrow gap between the handle and the kettle.
+# fmt: off
+HANDLE_PATH = A([
+    [-75.564, 201.025, 145.455, -23.926, -0.02913, -0.01655, 1.09829, -0.76184, -1.15388, -0.74414, -1.19324],
+    [-74.699, 191.321, 145.324, -29.175, -0.02248,  0.14377, 1.29563, -0.89479, -1.22221, -0.90216, -1.28194],
+    [-79.905, 176.175, 144.904, -26.416, -0.01481,  0.24474, 1.42428, -1.04676, -1.31754, -1.06601, -1.39072],
+    [-84.512, 164.289, 144.509, -23.591, -0.00740,  0.33609, 1.55105, -1.18840, -1.42432, -1.21735, -1.51141],
+    [-85.161, 155.305, 144.303, -21.517, -0.00349,  0.41663, 1.65522, -1.33547, -1.51803, -1.35913, -1.61845],
+    [-87.054, 146.342, 143.926, -18.059,  0.00128,  0.48057, 1.74231, -1.43865, -1.58053, -1.45827, -1.68295],
+])
+# fmt: on
+OFFSET = HANDLE_PATH[-1, :3] * 0.001
+HANDLE_ROTATION = rot("z", HANDLE_PATH[-1, 3])
+# Extra flexion after seating the palm. Keep the commanded angles within
+# the joint ranges, including the nearly fully bent thumb and index tips.
+PRELOAD = A([0, 0.09, 0, -0.07, -0.06, -0.07, -0.06])
 # Spout tip measured on the 6fa4be_jarra_bico.obj mesh.
 LIP = A([-0.059178, 0.0, 0.201533])
 
 
 def reach_handle(sim, xy):
-    """Position the fingertips on opposite sides of the handle."""
-    p = A([*xy, TABLE + 0.015]) + OFFSET
+    """Thread the index and middle fingers through the handle opposite the thumb."""
+    base = A([*xy, TABLE + 0.015])
+    start = HANDLE_PATH[0]
+    p = base + start[:3] * 0.001
     sim.move(
         "left",
-        p + [0, 0.071, 0.072],
-        IDENTITY,
-        0.70 * SHAPE,
+        p + [0, 0, 0.065],
+        rot("z", start[3]),
+        start[4:],
         sec=1.5,
-        action="Prepare the left hand",
+        action="Open the left hand above the handle",
     )
-    sim.move("left", p + [0, 0.050, 0], IDENTITY, sec=0.9, action="Approach the handle")
-    sim.move("left", p, IDENTITY, sec=0.7, action="Align the fingertips")
-    return p
+    sim.move("left", p, sec=0.9, action="Straddle the handle")
+    for pose in HANDLE_PATH[1:]:
+        sim.move(
+            "left",
+            base + pose[:3] * 0.001,
+            rot("z", pose[3]),
+            pose[4:],
+            sec=0.35,
+            action="Curl the fingers through the handle",
+        )
+    sim.wait(0.30)
+    return base + OFFSET
 
 
 def lift_kettle(sim, height=0.193):
-    """Grip the handle with the fingertips and raise the load in two stages."""
+    """Load the wrap against the palm, then raise the wrist without twisting it."""
     p = sim.pose("left")[0]
-    sim.move("left", hand=PINCH, sec=0.64, action="Grip the handle")
-    sim.wait(0.30)
-    sim.move("left", p + [0, 0, min(0.083, height)], IDENTITY, sec=1.0, action="Lift the kettle")
+    sim.move(
+        "left",
+        hand=HANDLE_PATH[-1, 4:] + PRELOAD,
+        sec=0.64,
+        action="Secure the handle against the palm",
+    )
+    sim.wait(0.35)
+    grip = HandleSensor(sim.m, sim.d).read()
+    if not grip.wrapped or grip.fingers != 3:
+        raise RuntimeError(
+            f"Stopped before lift. Expected a palm and three-finger wrap. Got {grip}"
+        )
+    sim.move("left", p + [0, 0, min(0.083, height)], sec=1.0, action="Lift the kettle")
     sim.wait(0.35)
     if height > 0.083:
-        sim.move("left", p + [0, 0, height], IDENTITY, sec=1.0)
+        sim.move("left", p + [0, 0, height], sec=1.0)
     sim.wait(0.40)
     return p
 
@@ -58,8 +91,8 @@ def pour(sim, xy, tilt=65.0, hold=4.0, return_upright=True):
         r = rot("x", tilt * t)
         # The initial clearance keeps the kettle body away from the rim.
         # Millimeter offsets compensate for grip deflection under nominal load.
-        aim = center + A([-0.008, 0.070 * (1 - t) ** 2 - 0.002, 0.198 * (1 - t) + 0.060 * t])
-        return aim - r @ wrist_to_spout, r
+        aim = center + A([0.003, 0.070 * (1 - t) ** 2 - 0.003, 0.198 * (1 - t) + 0.060 * t])
+        return aim - r @ wrist_to_spout, r @ HANDLE_ROTATION
 
     sim.move("left", *arc(0), sec=1.1, action="Move the spout over the dripper")
     sim.move("left", trajectory=arc, sec=3.3, action="Tilt the kettle")

@@ -23,7 +23,8 @@ def reading(stage, b):
             return f"Button travel   {1000 * b.peak_stroke:.1f} mm"
         return f"Water   {b.heat.temperature_C:.1f} °C   ·   100× heat rate"
     if stage == 4:
-        return f"Lift   {max(0, 1000 * (b.jar.xpos[2] - TABLE - 0.015)):.0f} mm"
+        lift = max(0, 1000 * (b.jar.xpos[2] - TABLE - 0.015))
+        return f"Lift   {lift:.0f} mm" + ("   ·   Handle wrapped" if b.grip.wrapped else "")
     return f"{tilt(b.jar):.0f}°   ·   {b.water.receiver_ml:.1f} mL in mug"
 
 

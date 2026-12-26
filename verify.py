@@ -11,7 +11,8 @@ import numpy as np
 from imageio_ffmpeg import read_frames
 from PIL import Image
 
-from engine import build
+from engine import build, mj
+from handle import HandleSensor
 from stages import ACTIONS, ALL_STAGES, commands_for, needs_human
 from stages import validate as validate_stages
 from video import FILENAMES, SIZE
@@ -20,6 +21,34 @@ from video import FILENAMES, SIZE
 def check(ok, reason):
     if not ok:
         raise ValueError(reason)
+
+
+def verify_wrap(m, rows, fps):
+    """Rebuild the grip from sampled poses, independently of the report flags."""
+    d = mj.MjData(m)
+    sensor = HandleSensor(m, d)
+    held = pouring = 0
+    for row in rows:
+        info = row["info"]
+        lifted = info["stage"] == 4 and info["passed"]
+        flowing = info["stage"] == 5 and row["flow"].get("flow_ml_s", 0) > 0
+        if not (lifted or flowing):
+            continue
+        d.qpos[:] = row["qpos"]
+        mj.mj_fwdPosition(m, d)
+        grip = sensor.read()
+        check(grip.through, f"Fingers outside the handle at {info['time']} s")
+        if lifted:
+            check(grip.wrapped, f"Incomplete handle contact at {info['time']} s")
+        if flowing:
+            pouring += 1
+            held += int(grip.wrapped)
+    # Round down to whole samples at the video rate. The bench evaluates
+    # the same minimum duration at the higher physics rate.
+    check(held >= int(1.5 * fps), "Insufficient recorded flow with the handle wrapped")
+    print(
+        f"Palm and finger contact with both fingers through the handle in {held}/{pouring} pouring frames."
+    )
 
 
 def validate(path):
@@ -96,6 +125,9 @@ def validate(path):
         all(abs(r["flow"].get("mass_balance_error_ml", 0.0)) < 1e-6 for r in rows),
         "Water balance error",
     )
+    # Earlier episodes used a fingertip pinch and have no wrap measurements.
+    if "fingers_through_handle" in report["stages"][3]:
+        verify_wrap(m, rows, report["fps"])
     concatenated = []
     next_frame = max(
         range(len(rows)),

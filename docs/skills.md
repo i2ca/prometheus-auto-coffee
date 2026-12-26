@@ -67,7 +67,17 @@ with mj.Renderer(sim.m, 720, 960) as camera:
     assert bench.passed(2)
 ```
 
-To adapt the handle geometry, run `.venv/bin/python fit_grasp.py`. It estimates a three-finger grasp and controller preload from signed distances and contact Jacobians in an offline copy of the scene. The fit prints proposed values for review. It leaves the simulation and skill definitions unchanged.
+## Kettle handle grasp
+
+[Watch the grasp from both sides](../demo/videos/04-kettle.mp4). The close-up tracks the handle, with orange for the handle and blue for the fingers. Only the inset uses these colors. The model sees the original camera images.
+
+The wrist approaches the +Y side of the kettle. Six waypoints in `skills.HANDLE_PATH` coordinate wrist translation, yaw and seven finger joints. The first pose straddles the handle. The next five curl the index and middle fingers into the gap, with the thumb on the opposite side. The wrist finishes at about −18° yaw. The controller adds a small amount of flexion to seat the handle against the palm. The lift preserves that wrist orientation and the pour rotates it around the spout. The kettle remains a free body. Friction, torque limits and kettle mass are unchanged.
+
+[HandleSensor](../handle.py) reads MuJoCo contact pairs and measured link transforms. It counts only the vertical handle and distinguishes the palm mesh from the wrist. For each distal finger segment, it checks that the first 40 mm of its centerline crosses the handle's midplane on the inner side of the bar, between the crosspieces. This check follows the handle as the kettle tilts. Simulator state is used to veto an incomplete grasp and score the motion. The approach itself uses the visually estimated lid center and a fixed handle orientation.
+
+The [stage report](../demo/report.json) records `palm_on_handle`, `handle_fingers`, `fingers_through_handle` and `wrapped_s`. The last value is the current uninterrupted duration of a supported wrap above the lift threshold. Contact can shift between phalanges under load. The [regression tests](../test_coffee.py) check that the two fingers stay inside during the nominal lift and pour and that the hand touches only the vertical bar. In a separate test, a lid estimate biased by +8 mm in X and +1 mm in Y leaves only two fingers in contact and stops the lift.
+
+Run `.venv/bin/python fit_grasp.py` to reproduce the final unloaded pose. It minimizes signed distances to the bar for the palm, thumb and both segments of the index and middle fingers. It also checks clearance from the kettle body, lid and handle crosspieces, and applies the configured preload to check joint limits. The fit uses an offline copy of the scene and prints proposed values. A different handle shape or orientation requires a new fit, approach, load test and spout calibration. This model does not include the real handle-mounted switch.
 
 ## What each stage checks
 
@@ -76,18 +86,18 @@ The [monitor](../monitor.py) rejects prohibited contacts. The runner checks a st
 1. **Lift the mug.** Maintain more than 50 mm clearance with at least two right fingers in contact and the mug axis close to vertical for over 0.4 s.
 2. **Place and release.** Maintain support contact within 15 mm of the filter axis and within 1 mm of the nominal seat height, with the mug upright and the right hand clear for over 0.4 s.
 3. **Heat the water.** Obtain more than 2.8 mm button travel with contact force over 0.5 N for at least 40 ms, activate the heater and reach its automatic cutoff.
-4. **Lift the kettle.** Clear the base, maintain at least two left fingers in contact for over 0.5 s above the lift threshold, and finish below 8° tilt. The mug must remain seated.
+4. **Lift the kettle.** Before lift, require three fingers and the palm on the bar and both long fingers through the opening. Clear the base and maintain the wrap with palm contact and at least two fingers touching the bar for over 0.5 s above the lift threshold. Finish below 8° tilt with the mug seated.
 5. **Pour and straighten.** Reach at least 58° tilt, deliver the jet to the filter for at least 1.5 s with both objects supported as intended, collect more than 10 mL with less than 0.1 mL modeled spillage and return below 8° tilt.
 
 ## Reading the evidence
 
-Each [decision](../demo/decisions/) includes the exact panel, prompt and JSON response record. The reference episode has 20,070 physics steps at 500 Hz. The [log](../demo/frames.jsonl) samples every 20 steps. Each row includes `qpos`, `qvel`, joint targets, actuator forces, switch color and flow. The 1,003 samples cover 40.12 seconds of the 40.14-second episode. [record.py](../record.py) uses these samples to render the videos. The log is for offline analysis.
+Each [decision](../demo/decisions/) includes the exact panel, prompt and JSON response record. The reference episode has 20,770 physics steps at 500 Hz. The [log](../demo/frames.jsonl) samples every 20 steps. Each row includes `qpos`, `qvel`, joint targets, actuator forces, switch color and flow. The 1,038 samples cover 41.52 seconds of the 41.54-second episode. [record.py](../record.py) uses these samples to render the videos. The log is for offline analysis.
 
-The [checksums](../demo/SHA256SUMS) cover the reference artifacts. To verify the files themselves, run `(cd demo && sha256sum -c SHA256SUMS)`. Run `./prometheus verify` from the repository root to compare the decoded footage to the expected frame counts and check the logs.
+The [checksums](../demo/SHA256SUMS) cover the reference artifacts. To verify the files themselves, run `(cd demo && sha256sum -c SHA256SUMS)`. Run `./prometheus verify` from the repository root to compare the decoded footage to the expected frame counts and check the logs. For episodes with wrap measurements, the verifier reconstructs the hand and kettle from the saved joint positions. It checks the two fingers inside the handle after lift and during flow, and reports how many pouring frames also have palm and finger contact. The reference recording shows a wrap in all 133 pouring frames.
 
 ## What to investigate before hardware trials
 
 - **Perception.** The original GPT policy uses an overhead RGB camera in addition to the head and external views. The [head-camera experiment](head-vision.md) tests localization with one view. Measure calibration drift, occlusion and errors in the estimated object centers. Test whether the onboard cameras alone can support the same decisions.
-- **Contact and load.** The simulation sets the finger friction coefficient to 2 and uses torsional and rolling resistance. Peak numerical contact overlap was 0.82 mm. Five finger motors reached their simulated torque limits during parts of the reference episode. Review actuator duty, pinch force, grasp stability and camera-mount clearances with the hardware team. The simulated trajectories are specific to this model and workstation.
+- **Contact and load.** The simulation sets the finger friction coefficient to 2 and uses torsional and rolling resistance. Peak numerical contact overlap was 0.82 mm. Four right-hand finger motors reached their simulated torque limits in the recorded samples. No left-hand finger motor reached its limit in those samples. Review actuator duty, grip force, grasp stability and camera-mount clearances with the hardware team. The simulated trajectories are specific to this model and workstation.
 - **Thermal and liquid assumptions.** The heater clock runs at 100× while energized. The kettle has a constant mechanical mass of 1 kg. The [liquid model](../kettle_liquid.py) starts with 700 mL and 10 g of grounds, caps the flow at 24 mL/s and uses a drainage coefficient of 1.6. It approximates a ballistic stream, retention and drainage. It omits sloshing, changing payload inertia and extraction chemistry.
 - **Scope.** The pelvis is fixed. The run ends with the kettle upright in the hand. Walking, balance, jar opening, dosing, replacing the kettle, failure recovery and hardware interlocks require separate work. This repository has no physical robot driver.

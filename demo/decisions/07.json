@@ -1,16 +1,16 @@
 {
-  "time_s": 27.48,
+  "time_s": 28.88,
   "model": "gpt-6.3-astra",
-  "sha256": "b57880c5ab46f0ae6725075781cebc107fa6532192722c4f0e95d35f531e4efe",
+  "sha256": "a96f9bbeb66731f3ea0ce8ba8d56563bb260ba8369570d19a798b41819fc17ee",
   "decision": {
     "action": "tilt_and_pour",
     "target": "C",
-    "evidence": "The left hand holds the raised kettle upright beside the grounds-filled dripper marked C."
+    "evidence": "The left hand holds the raised kettle upright beside dripper C, with the white mug underneath."
   },
   "targets": {
     "B": [
-      328,
-      402
+      330,
+      406
     ],
     "C": [
       493,

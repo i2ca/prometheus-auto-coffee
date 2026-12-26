@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from camera import detail, mj, snap, view
+from camera import camera, detail, mj, snap, view
 from engine import build
 from video import Video
 
@@ -21,6 +21,26 @@ def restore(m, d, row):
     d.time = row["info"]["time"]
     m.geom("botao").rgba[:] = row["led"]
     mj.mj_forward(m, d)
+
+
+def handle_detail(renderer, m, d):
+    """Show the fingers entering the opening, then the thumb from the reverse side."""
+    center = d.geom("chaleira_alca_v").xpos
+    angle = (-174, -16) if center[2] < 1.04 else (7, -8)
+    renderer.update_scene(d, camera=camera(center, 0.295, *angle))
+    # The real-time images show a black hand on black plastic. Highlight only
+    # the playback inset, leaving the model, main view and policy RGB unchanged.
+    handle = m.geom("chaleira_alca_vis").id
+    for g in renderer.scene.geoms[: renderer.scene.ngeom]:
+        if g.objtype != mj.mjtObj.mjOBJ_GEOM:
+            continue
+        if g.objid == handle:
+            g.matid = -1
+            g.rgba[:] = [1.0, 0.57, 0.135, 1]
+        elif m.body(m.geom_bodyid[g.objid]).name.startswith("left_hand_"):
+            g.matid = -1
+            g.rgba[:] = [0.28, 0.34, 0.42, 1]
+    return renderer.render()
 
 
 def record(directory, preview=False):
@@ -45,7 +65,11 @@ def record(directory, preview=False):
                     continue
             restore(m, d, row)
             main = snap(renderer, d, view(stage), row["flow"])
-            small = snap(renderer, d, detail(stage), row["flow"])
+            small = (
+                handle_detail(renderer, m, d)
+                if stage == 4
+                else snap(renderer, d, detail(stage), row["flow"])
+            )
             if preview:
                 from video import _frame, _template
 
