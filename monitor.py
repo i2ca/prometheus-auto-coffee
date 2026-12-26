@@ -32,7 +32,7 @@ class Bench:
         self.flow = {}
         self.peak_stroke = self.peak_force = self.max_tilt = self.seconds_on_target = 0.0
         self.max_tip_error = 0.0
-        self.activated = self.boiled = False
+        self.activated = self.boiled = self.human_started = False
         self.cup_held = self.jar_held = self.seated = 0.0
         self.prohibited = set()
         self.max_penetration = 0.0
@@ -46,6 +46,17 @@ class Bench:
             any(self.has(f"{side}_hand_{finger}_{i}_link", obj) for i in (0, 1, 2))
             for finger in ("thumb", "middle", "index")
         )
+
+    def human_start(self):
+        if not self.passed(2) or self.activated:
+            raise RuntimeError("Human assistance requires a seated mug and an idle kettle.")
+        self.heat.human_start(
+            self.water.source_ml,
+            self.has("chaleira", "base_eletrica"),
+            self.jar.xmat[8] > 0.99,
+            True,
+        )
+        self.human_started = True
 
     def update(self, sim):
         d, m, dt = self.d, self.m, self.m.opt.timestep
@@ -138,8 +149,7 @@ class Bench:
                 self.cup_held > 0.4,
                 self.seated > 0.4,
                 self.activated
-                and self.peak_stroke > 0.0028
-                and self.peak_force > 0.5
+                and (self.human_started or (self.peak_stroke > 0.0028 and self.peak_force > 0.5))
                 and self.boiled,
                 self.jar_held > 0.5 and tilt(self.jar) < 8 and self.boiled and self.seated > 0.4,
                 self.boiled

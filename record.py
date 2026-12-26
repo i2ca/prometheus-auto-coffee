@@ -33,12 +33,16 @@ def record(directory, preview=False):
     target = folder / ("preview" if preview else "videos")
     target.mkdir(exist_ok=True)
     frames = 0
+    completed = set()
     with mj.Renderer(m, 720, 960) as renderer, Video(target, report["fps"]) as vid:
         for idx, row in enumerate(rows(folder)):
             info = row["info"]
             stage = info["stage"]
-            if preview and idx not in {105, 145, 243, 329, 405, 591, 678, 830, 975}:
-                continue
+            if preview:
+                if info["passed"]:
+                    completed.add(stage)
+                if idx not in {105, 145, 243, 329, 405, 591, 678, 830, 975}:
+                    continue
             restore(m, d, row)
             main = snap(renderer, d, view(stage), row["flow"])
             small = snap(renderer, d, detail(stage), row["flow"])
@@ -48,8 +52,9 @@ def record(directory, preview=False):
                 base = _template(
                     stage,
                     info["passed"],
-                    set(range(1, stage + int(info["passed"]))),
+                    completed,
                     info["policy"],
+                    info.get("human_kettle", False),
                 )
                 _frame(base, main, small, info).resize((960, 540)).save(target / f"{idx}.png")
             else:

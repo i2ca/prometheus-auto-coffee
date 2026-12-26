@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 from imageio_ffmpeg import read_frames
 
+import video
 from video import FILENAMES, SIZE, Video
 
 
@@ -48,3 +49,30 @@ def test_invalid_frame_never_published(tmp_path):
         camera = np.zeros((480, 480, 3), np.uint8)
         video.add(camera, camera, {"stage": 1, "passed": False, "policy": "Test"})
     assert not list(tmp_path.iterdir())
+
+
+def test_human_kettle_labels(monkeypatch, tmp_path):
+    labels = []
+    draw_label = video._label
+
+    def capture(draw, xy, value, *args, **kwargs):
+        labels.append(value)
+        draw_label(draw, xy, value, *args, **kwargs)
+
+    monkeypatch.setattr(video, "_label", capture)
+    frame = np.zeros((480, 640, 3), np.uint8)
+    info = dict(human_kettle=True, time=1, passed=False, action="", metric="", policy="Local")
+    with Video(tmp_path) as recorder:
+        for stage in (2, 3, 4):
+            labels.clear()
+            recorder.add(frame, frame, dict(info, stage=stage))
+            assert "Human" in labels and "Switch" not in labels
+            if stage == 3:
+                assert "Human turns on the kettle" in labels
+                assert "Simulated human assistance" in labels and "Local" not in labels
+            else:
+                assert "Local" in labels
+    assert len(_frames(tmp_path / FILENAMES[3])) == 1
+    labels.clear()
+    video._template(3, False, {1, 2}, "Local")
+    assert "Switch" in labels and "Human" not in labels

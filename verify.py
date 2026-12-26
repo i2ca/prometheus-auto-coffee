@@ -12,7 +12,8 @@ from imageio_ffmpeg import read_frames
 from PIL import Image
 
 from engine import build
-from policy import ACTIONS
+from stages import ACTIONS, ALL_STAGES, commands_for, needs_human
+from stages import validate as validate_stages
 from video import FILENAMES, SIZE
 
 
@@ -23,7 +24,30 @@ def check(ok, reason):
 
 def validate(path):
     report = json.loads((path / "report.json").read_text())
-    check(report["complete"] and report["commands"] == list(ACTIONS), "Incomplete episode")
+    stages = validate_stages(report.get("robot_stages", ALL_STAGES))
+    assisted = needs_human(stages)
+    check(
+        report["complete"] and stages[-1] == 5 and report["commands"] == list(commands_for(stages)),
+        "Incomplete episode",
+    )
+    check(report.get("human_kettle", False) == assisted, "Inconsistent assistance flag")
+    check(
+        [r["stage"] for r in report["stages"]] == list(ALL_STAGES)
+        and all(r["passed"] for r in report["stages"]),
+        "Missing or failed stage",
+    )
+    heating = report["stages"][2]
+    check(heating["activated"] and heating["boiled"], "Heating did not finish")
+    if assisted:
+        check(
+            heating.get("actor") == "human"
+            and heating.get("assistance") in ("confirmed", "simulated")
+            and heating["force_N"] == 0
+            and heating["stroke_mm"] < 2.8,
+            "Inconsistent human assistance record",
+        )
+    else:
+        check(heating.get("actor", "robot") == "robot", "Unexpected human assistance")
     for n, command in enumerate(report["commands"], 1):
         stem = path / "decisions" / f"{n:02}"
         decision = json.loads(stem.with_suffix(".json").read_text())
@@ -45,6 +69,10 @@ def validate(path):
         rows = [json.loads(line) for line in file]
     m = build(**report["config"])
     check(len(rows) == report["frames"], "Incomplete motion log")
+    check(
+        all(row["info"].get("human_kettle", False) == assisted for row in rows),
+        "Recording and plan disagree on human assistance",
+    )
     check(
         np.allclose([r["info"]["time"] for r in rows], np.arange(1, len(rows) + 1) / report["fps"]),
         "Discontinuous timestamps",

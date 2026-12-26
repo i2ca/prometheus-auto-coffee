@@ -28,12 +28,27 @@ class KettleHeater:
     press_armed: bool = True
     last_event: str = "initial_cold"
 
+    @staticmethod
+    def ready(water_ml, seated, upright, lid_closed):
+        return seated and upright and lid_closed and 500 <= water_ml <= 1800
+
+    def human_start(self, water_ml, seated, upright, lid_closed):
+        """Model a separate operator input without inventing fingertip contact."""
+        if (
+            self.on
+            or self.temperature_C >= self.boiling_C - 1
+            or not self.ready(water_ml, seated, upright, lid_closed)
+        ):
+            raise ValueError("Kettle is not ready for the simulated operator.")
+        self.on = True
+        self.last_event = "human_start"
+
     def step(
         self, dt, water_ml, seated, upright, lid_closed, rocker_angle_rad=0.0, robot_contact_N=0.0
     ):
         if not np.isfinite(dt) or dt <= 0 or water_ml < 0:
             raise ValueError("invalid time/water")
-        safe = seated and upright and lid_closed and 500 <= water_ml <= 1800
+        safe = self.ready(water_ml, seated, upright, lid_closed)
         pressed = rocker_angle_rad > 0.14 and robot_contact_N > 0.5
         self.press_seconds = self.press_seconds + dt if pressed else 0.0
         if rocker_angle_rad < 0.04:

@@ -25,6 +25,14 @@ Use `--through N` to run the first N stages. A partial run has `complete: false`
 
 The table is 0.785 m above the floor. In the simulation frame, +X points forward from the robot, +Y points to its left, and +Z points up. These CLI coordinates set the initial scene. In the original `local` and `gpt` modes, the controller estimates XY from a 960 × 720 orthographic RGB image at 1 mm per pixel. [Head mode](head-vision.md) uses a perspective camera and separate projection geometry. The visual detector assumes the current shapes, camera calibration and lighting.
 
+## Stage selection
+
+Use `./prometheus --list-stages` to see stage IDs. Add `--list-stages` to a simulation command to preview the chosen plan without creating a run or calling GPT. The `local`, `gpt` and `head` commands accept `--stages 1,2,4,5` or `--stages 1 2 4 5`. Choose either `--stages` or `--through`. Stage IDs must be unique and ascending. In the initial scene, placement requires pickup, lifting the kettle requires a seated mug, and pouring requires a lifted kettle. A run can stop early.
+
+If stage 4 is requested without stage 3, a simulated human starts heating after stage 2. By default this is automatic. Add `--wait-for-human` to pause the simulation clock until Enter in the terminal. Ctrl+C or a closed input stream stops the run. Both modes leave the robot arms at rest through heating and require automatic cutoff. The simulator models a human start signal, with no physical button contact by the robot and no animated human. No switch coordinates or switch command are requested. A complete assisted run uses four localization calls in `head` or seven action selections in `gpt`.
+
+`report.json` lists `robot_stages`, `human_kettle` and the actual robot commands. For assistance, stage 3 records `actor="human"` and `assistance="simulated"` or `"confirmed"`. The five-stage timeline stays intact, so `complete` describes the full process and can include assistance. The video labels stage 3 as human assistance and keeps the filename `03-switch.mp4`. Waiting for terminal input adds no frames.
+
 ## Reuse the skills
 
 Each function in [skills.py](../skills.py) takes an [engine.Sim](../engine.py) instance and uses its existing state. Distances are in meters, durations in seconds and pour angles in degrees.

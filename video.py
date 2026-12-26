@@ -8,6 +8,8 @@ from pathlib import Path
 from imageio_ffmpeg import get_ffmpeg_exe
 from PIL import Image, ImageDraw, ImageFont
 
+from stages import ALL_STAGES, STAGES
+
 SIZE = (1600, 900)
 FILENAMES = (
     "00-sequence.mp4",
@@ -16,13 +18,6 @@ FILENAMES = (
     "03-switch.mp4",
     "04-kettle.mp4",
     "05-pour.mp4",
-)
-STAGES = (
-    ("Mug", "Pick up the mug"),
-    ("Dripper", "Place the mug under the dripper"),
-    ("Switch", "Turn on the kettle"),
-    ("Kettle", "Pick up the kettle"),
-    ("Pour", "Pour into the dripper"),
 )
 BG, PANEL, RULE = "#0e161d", "#1b2832", "#384b59"
 WHITE, GRAY, GOLD, GREEN = "#f5f7fa", "#b1c0cd", "#ffbc66", "#70e5bf"
@@ -62,7 +57,7 @@ def _cup():
     return icon.resize((50, 50), Image.Resampling.LANCZOS)
 
 
-def _template(stage, passed, completed, policy):
+def _template(stage, passed, completed, policy, human_kettle=False):
     canvas = Image.new("RGB", SIZE, BG)
     draw = ImageDraw.Draw(canvas)
     canvas.paste(_cup(), (32, 25))
@@ -71,6 +66,8 @@ def _template(stage, passed, completed, policy):
     _label(draw, (342, 49), "Pour-over coffee", 27, GRAY, "Regular")
 
     for i, (name, _) in enumerate(STAGES, 1):
+        if human_kettle and i == 3:
+            name = "Human"
         x, y = 640 + 197 * (i - 1), 50
         color = GREEN if i in completed else GOLD if i == stage else GRAY
         box = x - 18, y - 18, x + 18, y + 18
@@ -89,10 +86,14 @@ def _template(stage, passed, completed, policy):
 
     accent = GREEN if passed else GOLD
     draw.rounded_rectangle((1016, 534, 1567, 819), 16, PANEL)
-    _label(draw, (1044, 572), f"STAGE  {stage:02d} / 05", 18, accent, "Heavy")
+    _label(draw, (1044, 572), f"STAGE  {stage:02d} / {len(STAGES):02d}", 18, accent, "Heavy")
     state = "Complete" if passed else "In progress"
     _label(draw, (1540, 572), state, 20, accent, anchor="rm")
-    _label(draw, (1044, 621), STAGES[stage - 1][1], 38, WHITE, "Heavy", width=496)
+    title = STAGES[stage - 1][1]
+    if human_kettle and stage == 3:
+        title = "Human turns on the kettle"
+        policy = "Simulated human assistance"
+    _label(draw, (1044, 621), title, 38, WHITE, "Heavy", width=496)
     draw.line((1044, 729, 1540, 729), RULE, 2)
     # Scale marks beside the current measurement.
     for i in range(5):
@@ -212,13 +213,19 @@ class Video:
 
     def add(self, main, detail, info):
         stage = info["stage"]
-        if stage not in range(1, 6):
+        if stage not in ALL_STAGES:
             raise ValueError(f"Invalid stage {stage}")
         if info["passed"]:
             self._completed.add(stage)
         else:
             self._completed.discard(stage)
-        key = (stage, info["passed"], frozenset(self._completed), info["policy"])
+        key = (
+            stage,
+            info["passed"],
+            frozenset(self._completed),
+            info["policy"],
+            info.get("human_kettle", False),
+        )
         if self._key != key:
             self._base = _template(*key)
             self._key = key

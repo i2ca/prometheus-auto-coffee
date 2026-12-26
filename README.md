@@ -37,6 +37,8 @@ If you already have Python 3.12 with venv, you can use `python3.12 -m venv .venv
 
 | Command | What it does |
 | --- | --- |
+| `./prometheus --list-stages` | List stage numbers and assignments without starting the simulator or calling a model. |
+| `./prometheus head --stages 1,2,4,5 --video` | Let a simulated human turn on the kettle after mug placement. Add `--wait-for-human` to wait for Enter. |
 | `./prometheus watch` | Play the saved videos. Space pauses, 1–5 select a clip, 0 returns to the sequence and Esc closes the player. |
 | `./prometheus local` | Run the five skills in a 3D window using local vision and a fixed command order. |
 | `./prometheus local --through 2` | Stop after placing the mug under the dripper. |
@@ -47,6 +49,16 @@ If you already have Python 3.12 with venv, you can use `python3.12 -m venv .venv
 | `./prometheus verify runs/EPISODE` | Check a complete new recording. Replace `runs/EPISODE` with the path printed at startup. |
 
 New episodes use separate directories in `runs/`. The launcher leaves [the reference episode](demo/) intact. To compare object placements or use a specific output directory, see [Running experiments](docs/skills.md#running-experiments).
+
+### Choose who turns on the kettle
+
+```bash
+./prometheus --list-stages --stages 1,2,4,5
+./prometheus local --stages 1,2,4,5
+./prometheus head --stages 1,2,4,5 --wait-for-human --video
+```
+
+The default is still all five robot stages. With this selection the robot skips the switch. After it places and releases the mug, the simulator supplies a human start signal and waits for automatic heater cutoff before the robot lifts the kettle. This lets the experiment proceed without locating the real kettle's switch. No physical device is connected. See [stage selection](docs/skills.md#stage-selection) for the report and recording format.
 
 ### Head-camera localization
 

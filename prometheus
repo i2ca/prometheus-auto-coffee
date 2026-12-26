@@ -8,6 +8,7 @@ if [ $# -gt 0 ]; then shift; fi
 usage() {
     cat <<'HELP'
 Usage: ./prometheus [command] [options]
+  --list-stages             Show the plan without starting the simulator
   watch [--stage 0-5]       Play the recorded demo (default)
   local [--video]           Run the fixed sequence in a 3D window
   gpt [--video]             Use Codex and GPT-6.3 Astra for visual decisions
@@ -17,11 +18,14 @@ Usage: ./prometheus [command] [options]
   test                      Run the offline tests
 
 For local, gpt and head, add --headless to skip the window and --through N
-to stop after stage N. See README.md for placement options.
+to stop after stage N. Alternatively, choose robot stages with --stages 1,2,4,5.
+This simulates human assistance in stage 3. Add --wait-for-human to pause
+until Enter. Use --list-stages with these options to preview the plan.
 HELP
 }
 case "$mode" in
   -h|--help|help) usage; exit 0 ;;
+  --list-stages|stages) exec python3 stages.py --list-stages "$@" ;;
 esac
 if [ ! -x .venv/bin/python ]; then
     echo 'Missing .venv. Follow the installation steps in README.md.' >&2
@@ -41,7 +45,6 @@ case "$mode" in
         esac
     done
     dir="runs/$mode-$(date +%Y%m%d-%H%M%S-%N)"
-    echo "Saving the episode to $dir"
     exec .venv/bin/python run.py "$dir" --mode "$mode" "${window[@]}" "${options[@]}" ;;
   verify) exec .venv/bin/python verify.py "${1:-demo}" ;;
   test) exec .venv/bin/python -m pytest -q "$@" ;;

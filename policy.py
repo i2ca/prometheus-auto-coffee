@@ -10,56 +10,72 @@ from camera import detail, snap, view
 from engine import TABLE
 from gpt_cli import MODEL, codex, dump, resolve_codex
 from head_vision import Camera, measure, request
+from stages import ACTIONS, ALL_STAGES, commands_for
 from vision import coordinates, detect, locate
 
-# Action, stage, RGB feature to refine from the model's selected target.
-ACTIONS = {
-    "reach_mug": (1, "mug"),
-    "lift_mug": (1, None),
-    "place_and_release": (2, "grounds"),
-    "press_switch": (3, "switch"),
-    "reach_handle": (4, "lid"),
-    "lift_kettle": (4, None),
-    "tilt_and_pour": (5, "grounds"),
-    "return_upright": (5, None),
-}
-SCHEMA = {
-    "type": "object",
-    "additionalProperties": False,
-    "properties": {
-        "action": {"type": "string", "enum": [*ACTIONS, "stop"]},
-        "target": {"type": "string", "enum": ["A", "B", "C", "D", "hand"]},
-        "evidence": {"type": "string"},
-    },
-    "required": ["action", "target", "evidence"],
-}
-TASK = """You control the simulated Prometheus humanoid. Use only the attached image and the
-history of this episode. Do not use tools, read files or write code. Select the next command.
-Pick up the white mug with the right hand, set it under the dripper with coffee grounds,
+FULL_GOAL = """Pick up the white mug with the right hand, set it under the dripper with coffee grounds,
 switch on the kettle and wait for it to heat, lift it with the left hand, pour into the
 dripper and return the kettle upright to stop the flow. Follow this order. Do not repeat
-a command that has already succeeded.
+a command that has already succeeded."""
+INSTRUCTIONS = {
+    "reach_mug": "moves the open fingers around the mug. Select the mug's letter.",
+    "lift_mug": "closes the positioned fingers and lifts the mug. Select hand.",
+    "place_and_release": """carries the raised mug to the stand, sets it down, opens the fingers
+  and withdraws the hand. Select the dripper's letter.""",
+    "press_switch": """presses the red button and waits until the light turns green. Select the
+  button's letter.""",
+    "reach_handle": """positions the fingers around the kettle handle. Select the letter pointing
+  to the black kettle lid.""",
+    "lift_kettle": "closes the positioned fingers and raises the kettle. Select hand.",
+    "tilt_and_pour": "moves the spout over the dripper and tilts the kettle. Select the dripper's letter.",
+    "return_upright": "straightens the kettle after pouring. Select hand.",
+}
+
+
+def command_schema(commands, letters):
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "action": {"type": "string", "enum": [*commands, "stop"]},
+            "target": {"type": "string", "enum": [*letters, "hand"]},
+            "evidence": {"type": "string"},
+        },
+        "required": ["action", "target", "evidence"],
+    }
+
+
+def task_prompt(commands, letters, stage, history):
+    goal = FULL_GOAL
+    if commands != tuple(ACTIONS):
+        goal = "Perform only the robot commands listed below, in order. Never repeat a command."
+        if "reach_handle" in commands and "press_switch" not in commands:
+            goal += (
+                "\nA human will turn on the kettle after mug placement."
+                if stage < 4
+                else "\nA human has turned on the kettle and heating is complete."
+            )
+    targets = (
+        "Letters " + ", ".join(letters[:-1]) + " and " + letters[-1] + " mark visual targets."
+        if len(letters) > 1
+        else "Letter A marks the visual target."
+    )
+    actions = "\n".join(f"- {cmd} {INSTRUCTIONS[cmd]}" for cmd in commands)
+    return f"""You control the simulated Prometheus humanoid. Use only the attached image and the
+history of this episode. Do not use tools, read files or write code. Select the next command.
+{goal}
 
 The upper left panel shows the overhead camera. The robot's left is on the left of the image.
-Letters A, B, C and D mark visual targets. The upper right panel shows the head camera.
+{targets} The upper right panel shows the head camera.
 The lower panels show an external view and a close-up.
 
 Choose one action and its target.
-- reach_mug moves the open fingers around the mug. Select the mug's letter.
-- lift_mug closes the positioned fingers and lifts the mug. Select hand.
-- place_and_release carries the raised mug to the stand, sets it down, opens the fingers
-  and withdraws the hand. Select the dripper's letter.
-- press_switch presses the red button and waits until the light turns green. Select the
-  button's letter.
-- reach_handle positions the fingers around the kettle handle. Select the letter pointing
-  to the black kettle lid.
-- lift_kettle closes the positioned fingers and raises the kettle. Select hand.
-- tilt_and_pour moves the spout over the dripper and tilts the kettle. Select the dripper's letter.
-- return_upright straightens the kettle after pouring. Select hand.
+{actions}
 - If you see a failure or a collision hazard, choose stop and select hand.
 
 In the evidence field, describe a concrete visual observation in one short English sentence.
-"""
+
+Completed commands in this episode — {", ".join(history) or "none."}"""
 
 
 def panel(renderer, d, stage, flow, points):
@@ -86,30 +102,37 @@ def panel(renderer, d, stage, flow, points):
 
 
 class Policy:
-    def __init__(self, out, mode):
+    def __init__(self, out, mode, stages=ALL_STAGES):
         self.out, self.mode = Path(out), mode
         self.cli = resolve_codex() if mode in ("gpt", "head") else None
         if self.cli:
             print(f"Using Codex CLI at {self.cli}", flush=True)
         self.out.mkdir()
+        self.commands = commands_for(stages)
+        # Only query features required by the selected robot commands.
+        self.features = tuple(dict.fromkeys(ACTIONS[c][1] for c in self.commands if ACTIONS[c][1]))
+        self.letters = "ABCD"[: len(self.features)]
         self.history = []
         self.labels = {}
         self.schema = self.out / "schema.json"
         if mode != "head":
-            dump(self.schema, SCHEMA)
+            dump(self.schema, command_schema(self.commands, self.letters))
 
     def command(self, renderer, d, stage, flow):
         step = len(self.history) + 1
+        if step > len(self.commands) or ACTIONS[self.commands[step - 1]][0] != stage:
+            raise RuntimeError(f"Stage {stage} does not match the selected command sequence.")
+        expected = self.commands[step - 1]
         stem = self.out / f"{step:02}"
         if self.mode == "head":
-            return self.head_command(renderer, d, stem, flow)
+            return self.head_command(renderer, d, stem, flow, expected)
         rgb = snap(renderer, d, "mapa")
         # Assign letters to the first set of visible features from left to right.
         # Keep the same letters as the robot moves the objects.
         if not self.labels:
-            pairs = [(locate(rgb, k)[0], k) for k in ("mug", "grounds", "switch", "lid")]
+            pairs = [(locate(rgb, k)[0], k) for k in self.features]
             self.labels = {
-                chr(65 + i): k for i, (_, k) in enumerate(sorted(pairs, key=lambda p: p[0][0]))
+                self.letters[i]: k for i, (_, k) in enumerate(sorted(pairs, key=lambda p: p[0][0]))
             }
         points = {}
         for name, kind in self.labels.items():
@@ -125,11 +148,8 @@ class Policy:
         board = panel(renderer, d, stage, flow, points)
         image = stem.with_suffix(".png")
         board.save(image)
-        prompt = (
-            TASK + "\nCompleted commands in this episode — " + (", ".join(self.history) or "none.")
-        )
+        prompt = task_prompt(self.commands, self.letters, stage, self.history)
         stem.with_suffix(".txt").write_text(prompt)
-        expected = list(ACTIONS)[step - 1]
         if self.mode == "gpt":
             decision = codex(self.cli, image, prompt, self.schema)
         else:
@@ -163,9 +183,8 @@ class Policy:
         self.history.append(action)
         return action, target, cup_xy
 
-    def head_command(self, renderer, d, stem, flow):
+    def head_command(self, renderer, d, stem, flow, action):
         """Fixed skill sequence with GPT localization from one unmarked head image."""
-        action = list(ACTIONS)[len(self.history)]
         kind = ACTIONS[action][1]
         frame = snap(renderer, d, "head_camera", flow)
         image = stem.with_suffix(".png")
