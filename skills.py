@@ -102,11 +102,11 @@ def pour(sim, xy, tilt=65.0, hold=4.0, return_upright=True):
     return arc
 
 
-def reach_cup(sim, xy):
+def reach_cup(sim, xy, *, table_z=TABLE, wrist_height=0.047):
     """Approach an 80 mm cylinder from its right side with an upright hand."""
     # Adjust for the wrist frame and mug mesh in the Ψ0 scene.
     _, x, y = MUG_OFFSET
-    p = A([*xy, TABLE + 0.047]) + [x + 0.010, -y, 0]
+    p = A([*xy, table_z + wrist_height]) + [x + 0.010, -y, 0]
     sim.move("right", p + [0, -0.058, 0.10], IDENTITY, OPEN, 0.9, "Open the right hand")
     sim.move(
         "right", p + [0, -0.048, 0.026], IDENTITY, sec=0.9, action="Lower the hand beside the mug"
@@ -123,8 +123,8 @@ def lift_cup(sim, height=0.082):
     sim.wait(0.6, "Hold the mug steady")
 
 
-def pick_cup(sim, xy, height=0.082):
-    reach_cup(sim, xy)
+def pick_cup(sim, xy, height=0.082, *, table_z=TABLE, wrist_height=0.047):
+    reach_cup(sim, xy, table_z=table_z, wrist_height=wrist_height)
     lift_cup(sim, height)
 
 

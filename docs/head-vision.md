@@ -2,7 +2,7 @@
 
 [Setup](../README.md#run-from-a-fresh-clone) · [Head-mode recording](../demo/head/sequence.mp4) · [Episode report](../demo/head/report.json)
 
-The head camera sees a perspective image of the workbench. The model identifies the requested landmarks in this image. For simulation, a calibrated camera and known utensil geometry turn these pixels into XY positions in meters. The motion controller follows the existing skills in a fixed order. No robot hardware is connected.
+The head camera sees a perspective image of the workbench. The model identifies the requested landmarks in this image. For simulation, a calibrated camera and known utensil geometry turn these pixels into XY positions in meters. The motion controller follows the existing skills in a fixed order. The examples on this page run without robot hardware. See the [physical G1 guide](real-robot.md) for `--real`, live images, ZED distortion and measured waist transforms.
 
 ![GPT pixels on one simulated head-camera image. The labels were drawn after inference.](../demo/head/nominal.png)
 
@@ -79,4 +79,4 @@ To query several landmarks with one call, use `reply = head_vision.request(frame
 
 In two static simulated views ([nominal](../demo/head/nominal.json) and [displaced](../demo/head/shifted.json)), the ten points had a mean pixel error of 2.97 px. Mean planar error was 3.09 mm after projection and 0.21 mm after the edge fit. The [diagnostic](../inspect_head.py) reads simulated object centers only after saving estimates. In the [assisted run](../demo/head/observations.json), the model localized the utensils from four head images. The [simulator](../demo/head/report.json) measured 185.11 mm of lift, palm and three-finger contact on the handle, 66.88° peak tilt, 75.82 mL collected and zero modeled spillage. These measurements depend on the prepared scene.
 
-For an actual camera, the image must be rectified and registered to the robot frame. The `Camera` class accepts a 3 × 3 intrinsic matrix, the camera origin in meters and a rotation with world-frame columns for camera right, down and forward. A single pixel defines a ray. Metric positioning needs verified feature heights and sizes or a depth measurement such as calibrated stereo. Check errors against independent ground truth before considering any physical trials. The supplied `RIMS` values describe the simulator assets.
+The generic `Camera` class expects a rectified image registered to the robot frame. It accepts a 3 × 3 intrinsic matrix, the camera origin in meters and a rotation with world-frame columns for camera right, down and forward. A single pixel defines a ray. Metric positioning needs verified feature heights and sizes or a depth measurement such as calibrated stereo. Check errors against independent ground truth before considering any physical trials. The supplied `RIMS` values describe the simulator assets.

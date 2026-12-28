@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Prometheus · Mug pickup</title>
+  <link rel="stylesheet" href="/station.css">
+  <script src="/station.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="layout row">
+      <div class="identity row">
+        <svg viewBox="0 0 40 40" width="38" height="38" aria-hidden="true">
+          <rect width="40" height="40" rx="11" fill="#102f40"/>
+          <path d="M10 12h17l5 7-4 8H12l-4-8 2-7Z" fill="none" stroke="#99f5de" stroke-width="2" stroke-linejoin="round"/>
+          <path d="M14 18v3m12-3v3M16 31h8" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/>
+        </svg>
+        <strong>Prometheus</strong>
+        <span>G1 + Dex3</span>
+      </div>
+      <div class="row">
+        <span class="badge" id="mode">Connecting</span>
+        <button id="stop" hidden>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect fill="currentColor" x="5" y="5" width="14" height="14" rx="2"/></svg>
+          Stop
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="camera panel" aria-label="Live camera and mug coordinates">
+      <div class="camera-bar row">
+        <h2>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4l2-3h6l2 3h4v13H3Z"/><circle cx="12" cy="13" r="4"/></svg>
+          Head camera
+        </h2>
+        <div class="row">
+          <span id="age" class="numeric"></span>
+          <span id="feed" class="badge dot">Waiting</span>
+        </div>
+      </div>
+      <div class="viewer">
+        <canvas width="640" height="480" id="frame" aria-label="Robot head camera with the last detected mug center" hidden></canvas>
+        <div id="offline">
+          <svg viewBox="0 0 48 48" width="44" height="44" class="icon" aria-hidden="true">
+            <path d="M5 16V6h10m18 0h10v10m0 16v10H33M15 42H5V32"/>
+            <circle cx="24" cy="24" r="10"/>
+          </svg>
+          <span id="camera-message">Waiting for the head camera</span>
+        </div>
+      </div>
+      <dl class="readings">
+        <div><dt>Mug center</dt><dd id="pixel">—</dd></div>
+        <div><dt>Confidence</dt><dd id="confidence">—</dd></div>
+        <div><dt>Pelvis X, Y</dt><dd id="position">—</dd></div>
+      </dl>
+    </section>
+
+    <aside>
+      <section class="panel card task">
+        <div class="row">
+          <span class="eyebrow">Stage 01 · Right hand</span>
+          <span id="phase" class="badge">Idle</span>
+        </div>
+        <h1>Pick up the mug</h1>
+        <p id="message" role="status">Waiting for the station</p>
+        <button id="locate" disabled>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2"/><path d="M12 1v5m0 12v5M1 12h5m12 0h5"/>
+          </svg>
+          <span id="locate-label">Locate mug</span>
+        </button>
+        <p id="source" class="caption"></p>
+        <div id="controls" hidden>
+          <label>
+            <input type="checkbox" id="confirm" disabled autocomplete="off">
+            <span>I checked the empty mug with its handle to the robot’s <strong>left</strong>. The workspace is clear, no other controller is running and the physical stop is within reach.</span>
+          </label>
+          <button id="hold" disabled aria-describedby="hold-help">Hold to run pickup</button>
+          <p id="hold-help" class="caption">Release to stop. For emergencies use the physical stop.</p>
+        </div>
+        <p id="error" role="alert" hidden></p>
+      </section>
+
+      <section class="panel card">
+        <div class="row">
+          <h2>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>
+            Robot feedback
+          </h2>
+          <span class="numeric" id="robot"></span>
+        </div>
+        <dl class="telemetry">
+          <div><dt>Bridge</dt><dd id="bridge">—</dd></div>
+          <div><dt>Stop circuit</dt><dd id="panic">—</dd></div>
+          <div><dt>Peak temperature</dt><dd id="temperature">—</dd></div>
+          <div><dt>Thumb / opposing fingers</dt><dd id="contact">—</dd></div>
+        </dl>
+        <p class="caption" id="reason" hidden></p>
+        <div class="motion">
+          <div class="row">
+            <span id="step">No motion plan</span>
+            <span class="numeric" id="duration"></span>
+          </div>
+          <progress id="progress" value="0" max="1" aria-label="Pickup progress"></progress>
+        </div>
+      </section>
+    </aside>
+
+    <section id="history" class="panel card history" hidden>
+      <h2>Activity</h2>
+      <ol id="events"><li>Waiting for updates</li></ol>
+    </section>
+  </main>
+</body>
+</html>

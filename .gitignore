@@ -8,3 +8,6 @@ __pycache__/
 .env.*
 MUJOCO_LOG.TXT
 runs/
+servo_camera.json
+bench.local.json
+coffee-bench.json

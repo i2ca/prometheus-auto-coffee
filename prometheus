@@ -13,6 +13,10 @@ Usage: ./prometheus [command] [options]
   local [--video]           Run the fixed sequence in a 3D window
   gpt [--video]             Use Codex and GPT-6.3 Astra for visual decisions
   head [--video]            Fixed sequence with GPT localization via head camera only
+  head --real --stages 1    Web console for the physical G1 (read-only by default)
+  gpt --real --stages 1     Same physical console, head camera only
+  head --real --help        Calibration and supervised trial options
+  head --dashboard-demo     Offline web console with a recorded image
   locate [--only mug]       Measure head-camera targets with GPT (no manipulation)
   verify [folder]           Check the videos and logs in an episode (default demo)
   test                      Run the offline tests
@@ -31,6 +35,16 @@ if [ ! -x .venv/bin/python ]; then
     echo 'Missing .venv. Follow the installation steps in README.md.' >&2
     exit 1
 fi
+case "$mode" in
+  --real|--dashboard-demo) exec .venv/bin/python real.py "$mode" "$@" ;;
+  head|gpt)
+    for option in "$@"; do
+        case "$option" in
+            --real|--dashboard-demo) exec .venv/bin/python real.py "$@" ;;
+        esac
+    done
+    ;;
+esac
 case "$mode" in
   watch) exec .venv/bin/python player.py demo/videos "$@" ;;
   locate) exec .venv/bin/python inspect_head.py "runs/locate-$(date +%Y%m%d-%H%M%S-%N)" "$@" ;;

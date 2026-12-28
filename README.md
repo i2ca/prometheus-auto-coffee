@@ -4,6 +4,8 @@ Prometheus, I2CA’s Unitree G1 with Dex3 hands, makes pour-over coffee at a pre
 
 [**Watch the full sequence**](demo/videos/00-sequence.mp4) · [Original project request](docs/initial-prompt.md) · [Skill guide](docs/skills.md) · [Sources and wikis](docs/sources.md)
 
+[**Physical G1 – mug trial**](docs/real-robot.md) · [Preview the web console](docs/console.png)
+
 [![Two camera views of Prometheus holding the kettle by its handle and pouring into a dripper above a white mug](demo/cover.png)](demo/videos/00-sequence.mp4)
 
 ## What happened in the recorded run
@@ -26,7 +28,7 @@ The [handle check](handle.py) stops the simulation before lifting if any of the 
 
 ## Run from a fresh clone
 
-The robot model, coffee station, 120 mesh and texture files, control code and sample episode are included. No sibling repositories, private model weights or robot services are needed.
+The robot model, coffee station, 120 mesh and texture files, control code and sample episode are included. The simulation and offline console work without sibling repositories, private model weights or robot services.
 
 Tested on Ubuntu 26.04, x86-64, with Python 3.12. The simulator uses EGL for offscreen rendering and GLFW for interactive windows. Install an EGL implementation, OpenGL and the DejaVu fonts. The following example uses [uv](https://docs.astral.sh/uv/).
 
@@ -52,9 +54,15 @@ If you already have Python 3.12 with venv, you can use `python3.12 -m venv .venv
 | `./prometheus gpt --video` | Ask GPT-6.3 Astra for visual decisions and record a new episode. |
 | `./prometheus locate` | Find five landmarks in a head image using GPT-6.3 and check errors against the simulated scene. |
 | `./prometheus head --video` | Run the fixed skill sequence using only the head camera for GPT localization and record the result. |
+| `./prometheus head --dashboard-demo` | Try the web console offline with a recorded camera image and GPT response. |
+| `./prometheus head --real --stages 1` | View the physical head camera and telemetry. Click **Locate mug** to send one image to GPT-6.3. Motor commands are disabled. |
 | `./prometheus verify runs/EPISODE` | Check a complete new recording. Replace `runs/EPISODE` with the path printed at startup. |
 
 New episodes use separate directories in `runs/`. The launcher leaves [the reference episode](demo/) intact. To compare object placements or use a specific output directory, see [Running experiments](docs/skills.md#running-experiments).
+
+### Physical G1 and the web console
+
+The experimental `--real` flag switches stage 1 to the team's Jetson camera and v3 bridge. Open the full local URL printed by the launcher. The [operator guide](docs/real-robot.md) covers camera setup, measured calibration, read-only planning and the separate `--execute` option for one supervised trial with an empty mug. The code has been tested against emulated hardware. Physical grasp performance is unverified. All five-stage demos and measurements here are simulated.
 
 ### Choose who turns on the kettle
 
@@ -87,4 +95,4 @@ The [recorded states](demo/frames.jsonl) span one continuous run. The two-camera
 
 The [local repeat](demo/validation/local-repeat.json) reproduced the same sampled motion. A [second arrangement](demo/validation/shifted.json) also passed all five stages. These are two prepared layouts. The robot has a fixed pelvis, the dripper starts with grounds, the kettle starts with water and the coffee jar stays closed. The results do not demonstrate operation in an unfamiliar kitchen.
 
-**Simulation only.** There is no connection to the physical G1. The [experiment notes](docs/skills.md#what-to-investigate-before-hardware-trials) identify assumptions that matter for hardware research, including sustained finger torque limits, simplified contact, accelerated heating and flow. The [source notes](docs/sources.md) document the original code, asset provenance and upstream terms.
+The [experiment notes](docs/skills.md#what-to-investigate-before-hardware-trials) identify assumptions that matter for hardware research, including sustained finger torque limits, simplified contact, accelerated heating and flow. The [source notes](docs/sources.md) document the original code, asset provenance and upstream terms.
