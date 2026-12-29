@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import cv2
 
+from simulators import simulator
 from station import Console
 from task_machine import Blocked, Machine, plan
 
@@ -35,6 +36,7 @@ class Workflow:
         self.frame = self.writer = None
         self.state = dict(
             backend=self.backend,
+            device="Prometheus" if self.hardware else simulator(options).label,
             phase="idle",
             action="",
             metrics={},
@@ -77,6 +79,16 @@ class Workflow:
         if self.hardware:
             data["metrics"] = self.port.metrics()
         return data
+
+    def decision(self, event):
+        with self.lock:
+            decisions = self.state.get("decisions", [])
+            if decisions and (decisions[-1]["task"], decisions[-1]["round"]) == (
+                event["task"],
+                event["round"],
+            ):
+                decisions = decisions[:-1]
+            self.update(decisions=decisions + [event])
 
     def refresh(self):
         current = self.machine.current
@@ -141,10 +153,10 @@ class Workflow:
                 stack.callback(stop.set)
                 self.update(recording=True)
         else:
-            from task_sim import SimTasks
-
             self.port = stack.enter_context(
-                SimTasks(self.options, self.directory, self.cancelled, self.publish)
+                simulator(self.options).open_tasks(
+                    self.options, self.directory, self.cancelled, self.publish, self.decision
+                )
             )
         selected = plan(self.options["tasks"], self.options["start-at"], self.port.after)
         self.machine = Machine(selected, self.refresh)
@@ -199,7 +211,20 @@ class Workflow:
                 report = self.snapshot()
                 report["assistance"] = getattr(self.port, "assistance", [])
                 if not self.hardware:
-                    report["measurements"] = self.port.bench.report()
+                    from gpt_cli import MODEL
+                    from primitives import VERSION
+
+                    report["planner"] = dict(
+                        protocol=VERSION,
+                        model=MODEL if self.options["policy"] == "astra" else None,
+                        examples=self.options["examples"]
+                        if self.options["policy"] == "astra"
+                        else True,
+                        max_decisions=self.options["max-decisions"],
+                        allowlist=self.options["primitives"],
+                        simulator=self.options["simulator"],
+                    )
+                    report["measurements"] = self.port.measurements()
                 (self.directory / "report.json").write_text(
                     json.dumps(report, indent=2, allow_nan=False) + "\n"
                 )

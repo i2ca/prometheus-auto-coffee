@@ -13,6 +13,7 @@ except ModuleNotFoundError:
     raise SystemExit("Missing PyYAML. Install requirements.txt in .venv.") from None
 
 from cli_config import DEFAULT_FILE, SCENE, load, resolve
+from simulators import simulator
 from task_machine import KEYS, TASKS, Blocked, plan
 
 ROOT = Path(__file__).resolve().parent
@@ -47,7 +48,34 @@ def flags(settings):
     return args
 
 
+def vocabulary(opts, *, pickup=False):
+    from pickup_primitives import PICKUP_CAPABILITIES
+    from primitives import describe
+
+    supervised = pickup or opts["real_robot"]
+    caps = PICKUP_CAPABILITIES if supervised else simulator(opts).capabilities
+    if opts["primitives"] is not None:
+        caps = caps.restrict(opts["primitives"])
+    scope = (
+        "Supervised empty-mug pickup only. Fixed validated order and geometry."
+        if supervised
+        else "Full scene. Available origins depend on perception."
+    )
+    if opts["real_robot"]:
+        scope += " Physical tasks 2–9 are observation only."
+    return dict(
+        device="Prometheus" if opts["real_robot"] else simulator(opts).label,
+        scope=scope,
+        **describe(caps),
+    )
+
+
 def station_args(opts, *, pickup=False):
+    if pickup and opts["primitives"] is not None:
+        from pickup_primitives import PICKUP_CAPABILITIES
+
+        if not set(PICKUP_CAPABILITIES.ops) <= set(opts["primitives"]):
+            raise ValueError("The supervised station needs pose, hand, shift and hold")
     args = [
         "--real" if opts["real_robot"] else "--sim",
         "--open-browser" if opts["open-browser"] else "--headless",
@@ -132,7 +160,7 @@ def selection(opts):
     if opts["resume"]:
         data = json.loads(Path(opts["resume"]).expanduser().read_text())
         expected = (
-            "prometheus-observation/1" if opts["real_robot"] else "prometheus-mujoco-coffee/1"
+            "prometheus-observation/1" if opts["real_robot"] else simulator(opts).checkpoint_format
         )
         if (
             not isinstance(data, dict)
@@ -146,7 +174,7 @@ def selection(opts):
 
 def show(opts, selected):
     real = opts["real_robot"]
-    print("Physical Prometheus" if real else "MuJoCo · simulation")
+    print("Physical Prometheus" if real else simulator(opts).label + " · simulation")
     for t in TASKS:
         status = "enabled" if t in selected else "skipped"
         if t in selected and real:
@@ -180,6 +208,17 @@ def main(argv=None):
         opts = resolve(command, load(path), rest)
         if args.show_config:
             print(yaml.safe_dump(opts, sort_keys=False), end="")
+            return 0
+        if (
+            command in ("pickup", "pickup-check", "locate")
+            and not opts["real_robot"]
+            and opts["simulator"] != "mujoco"
+        ):
+            raise ValueError("This standalone station requires MuJoCo")
+        if opts["list-primitives"]:
+            print(
+                json.dumps(vocabulary(opts, pickup=command in ("pickup", "pickup-check")), indent=2)
+            )
             return 0
         explicit = any(a.split("=")[0] in ("--real_robot", "--real-robot", "--real") for a in rest)
         if opts["real_robot"] and not explicit and not opts["list-stages"]:

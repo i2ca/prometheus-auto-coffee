@@ -5,9 +5,9 @@ import pytest
 
 import real_motion
 from engine import OPEN, mj
+from pickup_primitives import parse_pickup
 from real_motion import DEX, RIGHT, MugPlan, run_trial
 from sim_body import BENCH, DEFAULT_XY, SimBody
-from stages import commands_for
 
 
 class Clock:
@@ -68,11 +68,12 @@ def test_operator_stop_and_rejection_latch_without_sending(operator_stop):
         assert body.stop()
 
 
-def test_real_controller_lifts_a_free_mug_with_measured_contact(monkeypatch):
+def test_real_controller_lifts_a_free_mug_with_measured_contact(monkeypatch, pickup_reply):
     monkeypatch.setattr(real_motion, "time", Clock())
     # Give the planner a slightly noisy observation of a non-default placement.
     with SimBody((0.310, -0.170), writable=True) as body:
-        plan = MugPlan(body.read(), (0.309, -0.169), BENCH, requested_skills=commands_for((1,)))
+        commands = parse_pickup(pickup_reply["commands"], BENCH.mug_diameter_m)
+        plan = MugPlan(body.read(), (0.309, -0.169), BENCH, primitives=commands)
         m, d = body.sim.m, body.sim.d
         assert m.joint("copo_livre").type[0] == mj.mjtJoint.mjJNT_FREE
         mug = d.body("copo")
@@ -94,12 +95,13 @@ def test_real_controller_lifts_a_free_mug_with_measured_contact(monkeypatch):
         assert body.telemetry().panic and mug.xpos[2] - start[2] > 0.04
 
 
-def test_empty_grasp_cannot_generate_artificial_tactile_feedback(monkeypatch):
+def test_empty_grasp_cannot_generate_artificial_tactile_feedback(monkeypatch, pickup_reply):
     monkeypatch.setattr(real_motion, "time", Clock())
     # The target is empty, with the mug untouched on the opposite side.
     with SimBody((0.4, 0.2), writable=True) as body:
         initial = body.read()
-        plan = MugPlan(initial, DEFAULT_XY, BENCH, requested_skills=commands_for((1,)))
+        commands = parse_pickup(pickup_reply["commands"], BENCH.mug_diameter_m)
+        plan = MugPlan(initial, DEFAULT_XY, BENCH, primitives=commands)
         with pytest.raises(RuntimeError, match="Lift cancelled"):
             run_trial(plan, body, lambda: None, lambda **info: None)
         np.testing.assert_array_equal(initial.pressure, body.read().pressure)
@@ -107,8 +109,8 @@ def test_empty_grasp_cannot_generate_artificial_tactile_feedback(monkeypatch):
 
 
 @pytest.mark.parametrize("veto", [False, True])
-def test_station_with_recorded_astra_answers(tmp_path, monkeypatch, veto):
-    """Replay model replies only. Render and measure the entire trial again."""
+def test_station_with_recorded_astra_answers(tmp_path, monkeypatch, veto, pickup_reply):
+    """Replay archived perception and guide with an offline primitive proposal."""
     import json
     from pathlib import Path
 
@@ -132,9 +134,12 @@ def test_station_with_recorded_astra_answers(tmp_path, monkeypatch, veto):
             return {"decision": "stop"}
         if image.name == "review.png":
             return review
-        return reply(
-            {"head.png": "policy-reply.json", "approach.png": "approach-reply.json"}[image.name]
-        )
+        if image.name == "head.png":
+            # The archive predates the numeric protocol. Only this test supplies
+            # a replacement proposal. The station rejects the archived policy.
+            return pickup_reply
+        assert image.name == "approach.png"
+        return reply("approach-reply.json")
 
     def forbidden(*args, **kwargs):
         pytest.fail("No physical I/O allowed")
@@ -154,6 +159,13 @@ def test_station_with_recorded_astra_answers(tmp_path, monkeypatch, veto):
         assert app.info["phase"] == "ready", app.info["message"]
         token = app.info["challenge"]
         assert not robot.body.armed
+        # A challenge cannot approve a proposal that changed since preflight.
+        proposed = app.info["primitives"]
+        app.info["primitives"] = proposed[:-1]
+        with pytest.raises(RuntimeError, match="No approved"):
+            app.command("/api/start", token, measured_mm=58)
+        assert not robot.body.armed and app.jobs.empty()
+        app.info["primitives"] = proposed
         app.command("/api/start", token, measured_mm=58)
         app.command("/api/heartbeat", token)
 

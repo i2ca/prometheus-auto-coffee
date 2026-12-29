@@ -2,9 +2,27 @@
 
 Prometheus, I2CA’s Unitree G1 with Dex3 hands, makes pour-over coffee at a prepared workstation in MuJoCo. The [nine-task workflow](docs/workflow.md) runs from picking up the empty mug through serving the coffee. It supports individual tasks, skipped steps and restarts from a measured state. This is a research step toward **Wozniak’s Coffee Test**.
 
-[**Watch all nine tasks**](demo/workflow/head.mp4) · [Astra decisions](demo/workflow/decisions.json) · [Results](demo/workflow/report.json) · [Original request](docs/initial-prompt.md) · [Sources and wikis](docs/sources.md)
+[**Motion primitive reference**](docs/primitives.md) · [LaTeX table](docs/primitives.tex) · [Astra commands and results](demo/primitives/coffee.json) · [Earlier nine-task video](demo/workflow/head.mp4) · [Original request](docs/initial-prompt.md) · [Sources and wikis](docs/sources.md)
 
 [![Two camera views of Prometheus holding the kettle by its handle and pouring into a dripper above a white mug](demo/cover.png)](demo/workflow/head.mp4)
+
+## Experiment with motion primitives
+
+GPT-6.3 Astra receives a head image, proprioception, sensor feedback and the device's available operations. It can propose short batches of numerical wrist and finger commands, inspect the outcome and adjust the next batch. The [local controller](motion_control.py) validates and interprets `pose`, `shift`, `hand`, `pivot`, `hold` and `wait_until`. The adapter supplies the available subset. The physical station uses a constrained pickup plan.
+
+```bash
+# Inspect capabilities without initializing a device or requesting inference.
+./prometheus --list-primitives
+./prometheus --real_robot true --list-primitives
+
+# Plan a simulated pickup from calibration and feedback, without example commands.
+./prometheus --sim --execute --headless --policy astra --only-task 1 --no-examples --cup .315 -.175
+
+# Try a different goal with only shift and hold available. Synthetic observations only.
+.venv/bin/python wrist_experiment.py --astra
+```
+
+The [research notes](docs/primitives.md#recorded-trials) compare a guided coffee run with two smaller experiments without demonstration sequences. The [simulator registry](simulators.py) currently includes MuJoCo. The adapter guide describes the work needed to add Isaac Sim.
 
 ## Try the nine tasks
 
@@ -27,7 +45,7 @@ After [installation](#run-from-a-fresh-clone), use the following commands separa
 
 In the console, check the scene and selected tasks, then confirm and click **Start simulation**. Each task checks its entry condition and result. **Task 1 ends with the mug raised.** Task 2 places it under the filter. The sequence then switches on the kettle, waits for boiling, lifts the kettle, pours, returns the kettle to its base, lifts the filled mug and serves it.
 
-The [recorded run](demo/workflow/report.json) passed all nine checks in 63.01 simulated seconds. The mug received 98.24 mL with zero modeled spill. The video is an offline repeat with matching checkpoints. The [workflow guide](docs/workflow.md) explains how to resume from each checkpoint, assign the switch to a human and interpret the measurements.
+The [Astra primitive run](demo/primitives/coffee.json) passed all nine checks in 63.01 simulated seconds. The mug received 99.95 mL with zero modeled spill. All 71 numerical commands matched the supplied demonstrations. Astra split placement into two batches. The linked video and bundled workflow checkpoints are from an earlier experiment. The [workflow guide](docs/workflow.md) explains how to resume from each checkpoint, assign the switch to a human and interpret the measurements.
 
 **Hardware scope.** The [physical operator guide](docs/real-robot.md) covers the DGX and real Prometheus. The physical controller supports one supervised empty-mug pickup. Tasks 2–9 currently record operator-confirmed external observations on the real robot. Autonomous control for those tasks is available in MuJoCo only.
 
@@ -41,9 +59,9 @@ Use the dedicated RGB-D station to develop and calibrate **task 1**. The same co
 
 In the web console, select **Plan pickup with GPT-6.3**. At **Ready**, review the plan, tick the confirmation and click **Start simulated pickup** once. Keep the tab focused. Close the session with Ctrl+C in the terminal after the review. The terminal prints the run folder.
 
-The final target holds the mug raised with the fingers closed. The controller sends no command to lower or release it. In the [simulated trial](demo/pickup/simulation-metrics.json) the final lift was 48.82 mm. After the bounded hold the station latches a stop. Physical grip may weaken, so the operator must verify the actual result.
+The final target holds the mug raised with the fingers closed. The controller sends no command to lower or release it. In the [simulated primitive trial](demo/primitives/pickup.json) the final lift was 48.77 mm. After the bounded hold the station latches a stop. Physical grip may weaken, so the operator must verify the actual result.
 
-[Shared controller and transfer guide](docs/shared-pickup.md) · [Simulated head video](demo/pickup/head.mp4) · [Four views reviewed by Astra](demo/pickup/review.png)
+[Shared controller and transfer guide](docs/shared-pickup.md) · [Simulated pickup video](demo/primitives/pickup.mp4) · [Astra review frames](demo/primitives/pickup-review.png)
 
 ## Configure a run
 
@@ -133,7 +151,7 @@ The [operator guide](docs/real-robot.md) covers [private station files](docs/rea
 
 Run `./prometheus pickup --real_robot true` to open a real, read-only stage 1 session. **Locate mug** works at rest. In Shadow, the D435i estimates the tabletop plane from each depth capture and computes the local table height relative to the pelvis at the mug. The rim adds the measured mug height. See [height diagnostics](docs/real-robot.md#diagnose-grasp-height-without-motion) for the IMU comparison. The experimental `./prometheus pickup --real_robot true --execute --level-table` session uses this correction with an independent vertical height check. Omitting `--level-table` during execution selects the fixed bench profile.
 
-**Plan pickup with GPT-6.3** requires the measured right arm in the team's initial pose with the right hand open. It obtains a new image for localization. After a valid metric fit, it sends the same image again along with the measured rim, right arm, right Dex3, waist and IMU data. Astra can request a new observation, choose a normal or slower reach and conditional lift, or stop. See [optional in-motion guidance and post-trial review](docs/shared-pickup.md#what-astra-decides). Local code checks fresh sensor readings, computes the path from the measured joints and verifies it again. No model output supplies motor targets. Planning never sends actuator commands.
+**Plan pickup with GPT-6.3** requires the measured right arm in the team's initial pose with the right hand open. It obtains a new image for localization. After a valid metric fit, it sends the same image again along with the measured rim, right arm, right Dex3, waist and IMU data. Astra can request a new observation, propose six constrained numerical primitives with independent approach timings, or stop. See [optional in-motion guidance and post-trial review](docs/shared-pickup.md#what-astra-decides). Local code checks fresh sensor readings, computes the path from the measured joints and verifies it again. The local controller computes the joint trajectories and motor commands. Planning never sends actuator commands.
 
 **Base tilt / limit** shows the larger absolute value of IMU roll and pitch. The starting pose check allows up to 0.075 rad per axis, set by `BASE_TILT_LIMIT_RAD` in [real_motion.py](real_motion.py). A successful pose check lets the operator request planning. The D435i preview accepts an XY difference of up to 15 mm between RGB and depth centers in one capture, set by `RGB_DEPTH_LIMIT_MM` in [real.py](real.py). The separate limit for rim movement between captures remains 4 mm.
 

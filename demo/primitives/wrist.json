@@ -1,0 +1,45 @@
+{
+  "simulation_only": true,
+  "model": "gpt-6.3-astra",
+  "mujoco": "3.17.0",
+  "protocol": "prometheus-primitives/1",
+  "demonstrations": false,
+  "goal": "Raise the right wrist vertically by 25 mm from its initial measured position, within 2 mm in 3D. Keep orientation and hand unchanged. Do not touch any object.",
+  "decisions": [
+    {
+      "action": "act",
+      "evidence": "The right hand is open and clear of objects, so raise the wrist vertically by 25 mm while preserving orientation and finger targets.",
+      "commands": [
+        {
+          "op": "shift",
+          "side": "right",
+          "frame": "table",
+          "args": [
+            0,
+            0,
+            25
+          ],
+          "seconds": 1.0
+        },
+        {
+          "op": "hold",
+          "side": "both",
+          "frame": "table",
+          "args": [],
+          "seconds": 0.5
+        }
+      ]
+    },
+    {
+      "action": "finish",
+      "evidence": "The right wrist rose 24.99 mm with negligible lateral drift, unchanged orientation and open fingers, and no object contact, satisfying the verified goal.",
+      "commands": []
+    }
+  ],
+  "displacement_mm": [
+    0.0018409870100877246,
+    -0.0012157705878701464,
+    24.989823640815256
+  ],
+  "verified": true
+}

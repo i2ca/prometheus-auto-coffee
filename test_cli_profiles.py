@@ -217,3 +217,41 @@ def test_pose_preparation_cannot_override_a_later_start(tmp_path):
         success=False,
     )
     assert "Pose preparation requires task 1" in error
+
+
+def test_primitive_manifests_and_allowlists(tmp_path):
+    import json
+
+    def manifest(*args):
+        return json.loads(launch(tmp_path, *args, "--list-primitives"))
+
+    session = manifest()
+    assert session["device"] == "MuJoCo"
+    assert list(session["operations"]) == ["pose", "shift", "hand", "pivot", "hold", "wait_until"]
+    assert session["operations"]["wait_until"]["frames"] == ["boiled", "drained"]
+    hardware = manifest("--real_robot", "true")
+    assert hardware["device"] == "Prometheus"
+    assert hardware["operations"] == manifest("pickup")["operations"]
+    assert set(hardware["operations"]) == {"pose", "hand", "shift", "hold"}
+    assert set(manifest("--primitives", "shift,hold")["operations"]) == {"shift", "hold"}
+    args = ["--show-config", "--no-examples", "--max-decisions", "6", "--primitives", "shift,hold"]
+    opts = yaml.safe_load(launch(tmp_path, *args))
+    assert (
+        opts["primitives"] == ["shift", "hold"]
+        and opts["max-decisions"] == 6
+        and not opts["examples"]
+    )
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("--primitives", "move_joint"),
+        ("--primitives", "shift,shift"),
+        ("--max-decisions", "99"),
+        ("--simulator", "isaac"),
+        ("--max-decisions", "1"),
+    ],
+)
+def test_invalid_motion_profile_fails_offline(tmp_path, args):
+    launch(tmp_path, *args, "--list-primitives", success=False)

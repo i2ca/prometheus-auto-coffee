@@ -95,6 +95,99 @@ function showMetrics(metrics) {
   }));
 }
 
+// Display the wire units and finger order from primitives.py, before any I/O conversion.
+function describeCommand({op, side, frame, args = []}) {
+  const origin = frame.replaceAll("_", " ");
+  const values = args.map(n => Number(n.toFixed(5)));
+  const vector = (start, size = 3) => values.slice(start, start + size).join(", ");
+  const angles = start => "Roll, pitch, yaw " + vector(start) + "°";
+  const fingers = start => "Thumb " + vector(start) + " · Middle " + vector(start + 3, 2) +
+    " · Index " + vector(start + 5, 2) + " (rad)";
+  switch (op) {
+    case "pose":
+      return ["Pose " + side + " wrist relative to " + origin,
+        "XYZ " + vector(0) + " mm · " + angles(3), args.length === 13 && fingers(6)];
+    case "shift":
+      return ["Shift " + side + " wrist along table axes", "ΔXYZ " + vector(0) + " mm"];
+    case "hand":
+      return ["Set " + side + " hand angles", fingers(0)];
+    case "pivot":
+      return ["Pivot " + side + " wrist relative to " + origin,
+        "Axis " + "XYZ"[args[15]] + " · " + values[16] + "° → " + values[17] + "°",
+        "Path XYZ (mm) · Start " + vector(0) + " · Control " + vector(3) + " · End " + vector(6),
+        "Wrist to pivot " + vector(9) + " mm · " + angles(12)];
+    case "hold":
+      return ["Hold both hands in place"];
+    case "wait_until": {
+      const signals = {boiled: "water boils", drained: "coffee drains"};
+      return ["Hold both hands until " + (signals[frame] || origin)];
+    }
+    default:
+      return [op + " · " + side + " · " + origin, values.join(", ")];
+  }
+}
+
+function commandItem(command) {
+  const item = document.createElement("li");
+  const row = document.createElement("div");
+  const title = document.createElement("strong");
+  const time = document.createElement("span");
+  const [label, ...parameters] = describeCommand(command);
+  row.className = "row";
+  time.className = "numeric";
+  text(title, label);
+  text(time, (command.op === "wait_until" ? "Max " : "") + command.seconds + " s");
+  row.append(title, time);
+  item.append(row);
+  for (const line of parameters.filter(Boolean)) {
+    const detail = document.createElement("p");
+    text(detail, line);
+    item.append(detail);
+  }
+  return item;
+}
+
+const decisionKeys = new WeakMap();
+
+function showDecisions(decisions, tasks) {
+  el("decisions").hidden = !decisions?.length;
+  if (!decisions?.length) return;
+  const latest = el("latest-decision");
+  const history = el("decision-history");
+  const count = decisions.length - 1;
+  el("earlier").hidden = count === 0;
+  text(el("earlier-count"), "Earlier decisions (" + count + ")");
+
+  // New rounds arrive at the front of history. Keep expanded rows and scroll positions
+  // intact while newer evidence is arriving or the station repeats an unchanged reading.
+  const template = el("decision").content.firstElementChild;
+  if (!latest.firstElementChild) {
+    latest.append(template.cloneNode(true));
+    latest.firstElementChild.open = true;
+  }
+  while (history.childElementCount < count) history.prepend(template.cloneNode(true));
+  while (history.childElementCount > count) history.lastElementChild.remove();
+  decisions.forEach((decision, i) => {
+    const row = i === count ? latest.firstElementChild : history.children[count - i - 1];
+    const signature = JSON.stringify(decision);
+    if (decisionKeys.get(row) === signature) return;
+    const {task, round, action, evidence, commands = []} = decision;
+    const number = tasks.find(t => t.id === task)?.number;
+    const step = number ? "Task " + String(number).padStart(2, "0") : task;
+    text(row.querySelector(".turn"), step + " · Round " + round);
+    const badge = row.querySelector(".badge");
+    const requests = commands.length + (commands.length === 1 ? " command" : " commands");
+    const labels = {act: requests + " requested", finish: "Finish requested", stop: "Stop requested", rejected: "Rejected before motion"};
+    status(badge, labels[action] || action);
+    badge.dataset.tone = ["stop","rejected"].includes(action) ? "bad" : action === "act" ? "good" : "";
+    text(row.querySelector(".evidence"), evidence || "Awaiting evidence.");
+    const list = row.querySelector(".commands");
+    list.replaceChildren(...commands.map(commandItem));
+    list.scrollTop = 0;
+    decisionKeys.set(row, signature);
+  });
+}
+
 const fresh = () => state && now() - stateAt < 2000;
 const simActive = () => state?.backend === "sim" && ["running", "planning"].includes(state.phase);
 const canStart = () => fresh() && state.backend === "sim" && state.execute && state.can_start && state.challenge;
@@ -131,7 +224,7 @@ function render(data) {
   stateAt = now();
   const real = data.backend === "real";
   el("read-only").hidden = !real;
-  text(el("mode"), real ? "Physical G1 · Read only" : data.execute ? "MuJoCo · Simulation" : "MuJoCo · Preview");
+  text(el("mode"), real ? "Physical G1 · Read only" : (data.device || "MuJoCo") + (data.execute ? " · Simulation" : " · Preview"));
   el("mode").dataset.tone = real ? "warn" : "good";
   status(el("phase"), data.phase);
   const task = data.tasks.find(t => t.id === data.current);
@@ -147,6 +240,7 @@ function render(data) {
   text(el("report"), attestations.get(data.confirm_path) || "");
   showSequence(data.tasks, data.current);
   showMetrics(data.metrics || {});
+  showDecisions(data.decisions, data.tasks);
   controls();
 }
 

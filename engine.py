@@ -251,7 +251,7 @@ class Sim:
         if self.hook:
             self.hook(self)
 
-    def move(self, side, p=None, R=None, hand=None, sec=1.0, action="", trajectory=None):
+    def move(self, side, p=None, R=None, hand=None, sec=1.0, action="", trajectory=None, *, ik_only=False):
         if action:
             self.action = action
         p0, R0 = self.pose(side)
@@ -277,8 +277,9 @@ class Sim:
                     )
             if hand is not None:
                 self.q[HAND[side]] = h0 + s * (hand - h0)
-            for _ in range(5):
-                self.step()
+            if not ik_only:
+                for _ in range(5):
+                    self.step()
         return worst
 
     def wait(self, sec, action=""):

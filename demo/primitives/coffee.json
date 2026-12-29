@@ -1,0 +1,1325 @@
+{
+  "simulation_only": true,
+  "model": "gpt-6.3-astra",
+  "mujoco": "3.17.0",
+  "protocol": "prometheus-primitives/1",
+  "examples": true,
+  "localizations": {
+    "01-pick_up_mug": {
+      "mug": {
+        "visible": true,
+        "u": 706,
+        "v": 351,
+        "confidence": 100
+      }
+    },
+    "02-place_mug_under_filter": {
+      "grounds": {
+        "visible": true,
+        "u": 501,
+        "v": 262,
+        "confidence": 99
+      }
+    },
+    "03-turn_on_kettle": {
+      "switch": {
+        "visible": true,
+        "u": 214,
+        "v": 461,
+        "confidence": 99,
+        "mount": "base",
+        "evidence": "Bot\u00e3o circular vermelho saliente na extens\u00e3o preta da base da chaleira."
+      }
+    },
+    "05-pick_up_kettle": {
+      "lid": {
+        "visible": true,
+        "u": 226,
+        "v": 226,
+        "confidence": 99
+      }
+    },
+    "06-pour_water": {
+      "grounds": {
+        "visible": true,
+        "u": 501,
+        "v": 262,
+        "confidence": 99
+      }
+    }
+  },
+  "backend": "sim",
+  "phase": "finished",
+  "action": "Maintain posture",
+  "metrics": {
+    "Time (s)": 63.01,
+    "Mug height (mm)": -0.0,
+    "Coffee (mL)": 100.0,
+    "Heater (\u00b0C)": 97.4,
+    "Kettle tilt (\u00b0)": 0.0,
+    "Spill (mL)": 0.0
+  },
+  "message": "All enabled tasks passed their measured checks.",
+  "policy": "astra",
+  "recording": false,
+  "execute": true,
+  "challenge": null,
+  "can_start": false,
+  "attestation": null,
+  "confirm_path": null,
+  "tasks": [
+    {
+      "number": 1,
+      "id": "pick_up_mug",
+      "title": "Pick up the mug",
+      "requirement": "Ready posture, empty open hands and an upright empty mug in reach.",
+      "status": "passed"
+    },
+    {
+      "number": 2,
+      "id": "place_mug_under_filter",
+      "title": "Place the mug under the filter",
+      "requirement": "Empty mug lifted upright in the right hand.",
+      "status": "passed"
+    },
+    {
+      "number": 3,
+      "id": "turn_on_kettle",
+      "title": "Turn on the kettle",
+      "requirement": "Mug centered under the filter, released and right hand clear.",
+      "status": "passed"
+    },
+    {
+      "number": 4,
+      "id": "wait_for_boil",
+      "title": "Wait for the water to boil",
+      "requirement": "Kettle on its base, heating started, hand clear of the switch.",
+      "status": "passed"
+    },
+    {
+      "number": 5,
+      "id": "pick_up_kettle",
+      "title": "Pick up the kettle",
+      "requirement": "Boiling confirmed, heater off, kettle upright on its base.",
+      "status": "passed"
+    },
+    {
+      "number": 6,
+      "id": "pour_water",
+      "title": "Pour hot water over the grounds",
+      "requirement": "Hot kettle lifted upright by its handle, mug still under the filter.",
+      "status": "passed"
+    },
+    {
+      "number": 7,
+      "id": "return_kettle",
+      "title": "Return the kettle to its base",
+      "requirement": "Coffee in the mug, flow stopped and kettle held upright after pouring.",
+      "status": "passed"
+    },
+    {
+      "number": 8,
+      "id": "pick_up_coffee",
+      "title": "Pick up the filled mug",
+      "requirement": "Kettle on its original base, hand withdrawn, coffee drained into the mug.",
+      "status": "passed"
+    },
+    {
+      "number": 9,
+      "id": "serve_coffee",
+      "title": "Set the mug down for pickup",
+      "requirement": "Filled mug held clear of the filter, upright in the right hand.",
+      "status": "passed"
+    }
+  ],
+  "current": null,
+  "decisions": [
+    {
+      "task": "pick_up_mug",
+      "round": 1,
+      "action": "act",
+      "evidence": "The empty mug is upright and supported, so I will approach its body with the open right hand and check alignment before closing.",
+      "commands": [
+        {
+          "op": "pose",
+          "side": "right",
+          "frame": "mug",
+          "args": [
+            -110,
+            -116,
+            147,
+            0,
+            0,
+            0,
+            0,
+            0.7,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "seconds": 0.9
+        },
+        {
+          "op": "pose",
+          "side": "right",
+          "frame": "mug",
+          "args": [
+            -110,
+            -106,
+            73,
+            0,
+            0,
+            0
+          ],
+          "seconds": 0.9
+        },
+        {
+          "op": "pose",
+          "side": "right",
+          "frame": "mug",
+          "args": [
+            -110,
+            -58,
+            47,
+            0,
+            0,
+            0
+          ],
+          "seconds": 0.9
+        }
+      ]
+    },
+    {
+      "task": "pick_up_mug",
+      "round": 2,
+      "action": "act",
+      "evidence": "The open right hand is aligned with the upright, supported mug, so I will close the fingers, lift vertically and hold steady.",
+      "commands": [
+        {
+          "op": "hand",
+          "side": "right",
+          "frame": "wrist",
+          "args": [
+            0,
+            -0.616,
+            -0.924,
+            1.001,
+            0.924,
+            1.001,
+            0.924
+          ],
+          "seconds": 0.9
+        },
+        {
+          "op": "shift",
+          "side": "right",
+          "frame": "table",
+          "args": [
+            0,
+            0,
+            82
+          ],
+          "seconds": 0.9
+        },
+        {
+          "op": "hold",
+          "side": "both",
+          "frame": "table",
+          "args": [],
+          "seconds": 0.6
+        },
+        {
+          "op": "hold",
+          "side": "both",
+          "frame": "table",
+          "args": [],
+          "seconds": 0.56
+        }
+      ]
+    },
+    {
+      "task": "pick_up_mug",
+      "round": 3,
+      "action": "finish",
+      "evidence": "The empty mug is visibly upright and lifted clear of the table with three right fingers in contact, confirming the pickup is complete.",
+      "commands": []
+    },
+    {
+      "task": "place_mug_under_filter",
+      "round": 1,
+      "action": "act",
+      "evidence": "Three fingers hold the upright mug securely, so I will position it under the filter and check support before release.",
+      "commands": [
+        {
+          "op": "pose",
+          "side": "right",
+          "frame": "grounds",
+          "args": [
+            -108,
+            -192,
+            96.5,
+            0,
+            0,
+            0
+          ],
+          "seconds": 0.9
+        },
+        {
+          "op": "pose",
+          "side": "right",
+          "frame": "grounds",
+          "args": [
+            -108,
+            -192,
+            70.5,
+            0,
+            0,
+            0
+          ],
+          "seconds": 0.9
+        },
+        {
+          "op": "pose",
+          "side": "right",
+          "frame": "grounds",
+          "args": [
+            -108,
+            -62,
+            70.5,
+            0,
+            0,
+            0
+          ],
+          "seconds": 1.5
+        },
+        {
+          "op": "pose",
+          "side": "right",
+          "frame": "grounds",
+          "args": [
+            -108,
+            -62,
+            53.5,
+            0,
+            0,
+            0
+          ],
+          "seconds": 0.6
+        }
+      ]
+    },
+    {
+      "task": "place_mug_under_filter",
+      "round": 2,
+      "action": "act",
+      "evidence": "The mug is upright and supported beneath the filter, so I will open the right hand and withdraw it clear.",
+      "commands": [
+        {
+          "op": "hand",
+          "side": "right",
+          "frame": "wrist",
+          "args": [
+            0,
+            0.7,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "seconds": 0.9
+        },
+        {
+          "op": "pose",
+          "side": "right",
+          "frame": "grounds",
+          "args": [
+            -108,
+            -162,
+            54.5,
+            0,
+            0,
+            0
+          ],
+          "seconds": 0.9
+        },
+        {
+          "op": "pose",
+          "side": "right",
+          "frame": "table",
+          "args": [
+            214,
+            -270,
+            145,
+            0,
+            0,
+            0
+          ],
+          "seconds": 1.2
+        },
+        {
+          "op": "hold",
+          "side": "both",
+          "frame": "table",
+          "args": [],
+          "seconds": 0.56
+        }
+      ]
+    },
+    {
+      "task": "place_mug_under_filter",
+      "round": 3,
+      "action": "finish",
+      "evidence": "The mug is upright and centered beneath the filter, with verified support, zero finger contacts and the open right hand clear.",
+      "commands": []
+    },
+    {
+      "task": "turn_on_kettle",
+      "round": 1,
+      "action": "act",
+      "evidence": "The kettle is supported and the heater is off, so I will press the visible red switch with the left hand and withdraw.",
+      "commands": [
+        {
+          "op": "pose",
+          "side": "left",
+          "frame": "switch",
+          "args": [
+            -164,
+            49,
+            152,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "seconds": 0.9
+        },
+        {
+          "op": "pose",
+          "side": "left",
+          "frame": "switch",
+          "args": [
+            -164,
+            -4,
+            93,
+            0,
+            0,
+            0
+          ],
+          "seconds": 0.9
+        },
+        {
+          "op": "pose",
+          "side": "left",
+          "frame": "switch",
+          "args": [
+            -164,
+            -4,
+            62.5,
+            0,
+            0,
+            0
+          ],
+          "seconds": 1
+        },
+        {
+          "op": "hold",
+          "side": "both",
+          "frame": "table",
+          "args": [],
+          "seconds": 0.15
+        },
+        {
+          "op": "pose",
+          "side": "left",
+          "frame": "switch",
+          "args": [
+            -164,
+            -4,
+            113,
+            0,
+            0,
+            0
+          ],
+          "seconds": 0.65
+        },
+        {
+          "op": "pose",
+          "side": "left",
+          "frame": "switch",
+          "args": [
+            -108,
+            96,
+            196,
+            0,
+            0,
+            0
+          ],
+          "seconds": 1
+        }
+      ]
+    },
+    {
+      "task": "turn_on_kettle",
+      "round": 2,
+      "action": "finish",
+      "evidence": "The kettle is supported on its base, the heater is on, and the left hand is clear of the switch.",
+      "commands": []
+    },
+    {
+      "task": "wait_for_boil",
+      "round": 1,
+      "action": "act",
+      "evidence": "The kettle is upright on its base with the heater on and both hands clear, so wait for boiling and allow the heater to switch off.",
+      "commands": [
+        {
+          "op": "wait_until",
+          "side": "both",
+          "frame": "boiled",
+          "args": [],
+          "seconds": 5.0
+        },
+        {
+          "op": "hold",
+          "side": "both",
+          "frame": "table",
+          "args": [],
+          "seconds": 0.56
+        }
+      ]
+    },
+    {
+      "task": "wait_for_boil",
+      "round": 2,
+      "action": "finish",
+      "evidence": "Sensors confirm boiling and heater shutoff, and the kettle remains upright on its base, so no further motion is needed.",
+      "commands": []
+    },
+    {
+      "task": "pick_up_kettle",
+      "round": 1,
+      "action": "act",
+      "evidence": "The boiled kettle is upright on its base with the heater off, so I will approach its handle with the left hand and establish a secure grasp before lifting.",
+      "commands": [
+        {
+          "op": "pose",
+          "side": "left",
+          "frame": "lid",
+          "args": [
+            -75.564,
+            201.025,
+            225.455,
+            0,
+            0,
+            -23.926,
+            -0.02913,
+            -0.01655,
+            1.09829,
+            -0.76184,
+            -1.15388,
+            -0.74414,
+            -1.19324
+          ],
+          "seconds": 1.5
+        },
+        {
+          "op": "pose",
+          "side": "left",
+          "frame": "lid",
+          "args": [
+            -75.564,
+            201.025,
+            160.455,
+            0,
+            0,
+            -23.926
+          ],
+          "seconds": 0.9
+        },
+        {
+          "op": "pose",
+          "side": "left",
+          "frame": "lid",
+          "args": [
+            -74.699,
+            191.321,
+            160.324,
+            0,
+            0,
+            -29.175,
+            -0.02248,
+            0.14377,
+            1.29563,
+            -0.89479,
+            -1.22221,
+            -0.90216,
+            -1.28194
+          ],
+          "seconds": 0.35
+        },
+        {
+          "op": "pose",
+          "side": "left",
+          "frame": "lid",
+          "args": [
+            -79.905,
+            176.175,
+            159.904,
+            0,
+            0,
+            -26.416,
+            -0.01481,
+            0.24474,
+            1.42428,
+            -1.04676,
+            -1.31754,
+            -1.06601,
+            -1.39072
+          ],
+          "seconds": 0.35
+        },
+        {
+          "op": "pose",
+          "side": "left",
+          "frame": "lid",
+          "args": [
+            -84.512,
+            164.289,
+            159.509,
+            0,
+            0,
+            -23.591,
+            -0.0074,
+            0.33609,
+            1.55105,
+            -1.1884,
+            -1.42432,
+            -1.21735,
+            -1.51141
+          ],
+          "seconds": 0.35
+        },
+        {
+          "op": "pose",
+          "side": "left",
+          "frame": "lid",
+          "args": [
+            -85.161,
+            155.305,
+            159.303,
+            0,
+            0,
+            -21.517,
+            -0.00349,
+            0.41663,
+            1.65522,
+            -1.33547,
+            -1.51803,
+            -1.35913,
+            -1.61845
+          ],
+          "seconds": 0.35
+        },
+        {
+          "op": "pose",
+          "side": "left",
+          "frame": "lid",
+          "args": [
+            -87.054,
+            146.342,
+            158.926,
+            0,
+            0,
+            -18.059,
+            0.00128,
+            0.48057,
+            1.74231,
+            -1.43865,
+            -1.58053,
+            -1.45827,
+            -1.68295
+          ],
+          "seconds": 0.35
+        },
+        {
+          "op": "hold",
+          "side": "both",
+          "frame": "table",
+          "args": [],
+          "seconds": 0.3
+        },
+        {
+          "op": "hand",
+          "side": "left",
+          "frame": "wrist",
+          "args": [
+            0.00128,
+            0.57057,
+            1.74231,
+            -1.50865,
+            -1.64053,
+            -1.52827,
+            -1.74295
+          ],
+          "seconds": 0.64
+        },
+        {
+          "op": "hold",
+          "side": "both",
+          "frame": "table",
+          "args": [],
+          "seconds": 0.35
+        }
+      ]
+    },
+    {
+      "task": "pick_up_kettle",
+      "round": 2,
+      "action": "act",
+      "evidence": "All three left fingers securely wrap the handle, so I will lift the kettle vertically while keeping it upright and the mug undisturbed.",
+      "commands": [
+        {
+          "op": "shift",
+          "side": "left",
+          "frame": "table",
+          "args": [
+            0,
+            0,
+            83
+          ],
+          "seconds": 1.0
+        },
+        {
+          "op": "hold",
+          "side": "both",
+          "frame": "table",
+          "args": [],
+          "seconds": 0.35
+        },
+        {
+          "op": "shift",
+          "side": "left",
+          "frame": "table",
+          "args": [
+            0,
+            0,
+            110
+          ],
+          "seconds": 1.0
+        },
+        {
+          "op": "hold",
+          "side": "both",
+          "frame": "table",
+          "args": [],
+          "seconds": 0.4
+        },
+        {
+          "op": "hold",
+          "side": "both",
+          "frame": "table",
+          "args": [],
+          "seconds": 0.56
+        }
+      ]
+    },
+    {
+      "task": "pick_up_kettle",
+      "round": 3,
+      "action": "finish",
+      "evidence": "The hot kettle is upright and clear of its base with all three left fingers securely wrapped around the handle, and the mug remains under the filter.",
+      "commands": []
+    },
+    {
+      "task": "pour_water",
+      "round": 1,
+      "action": "act",
+      "evidence": "The boiled kettle is securely grasped and the mug is beneath the filter, so I will pour over the grounds and return the kettle upright.",
+      "commands": [
+        {
+          "op": "pose",
+          "side": "left",
+          "frame": "grounds",
+          "args": [
+            -84.054,
+            272.52,
+            340.393,
+            0,
+            0,
+            -18.059
+          ],
+          "seconds": 1.1
+        },
+        {
+          "op": "pivot",
+          "side": "left",
+          "frame": "grounds",
+          "args": [
+            3,
+            67,
+            398,
+            3,
+            -3,
+            329,
+            3,
+            -3,
+            260,
+            87.054,
+            -205.52,
+            57.607,
+            0,
+            0,
+            -18.059,
+            0,
+            0,
+            65
+          ],
+          "seconds": 3.3
+        },
+        {
+          "op": "hold",
+          "side": "both",
+          "frame": "table",
+          "args": [],
+          "seconds": 4
+        },
+        {
+          "op": "pivot",
+          "side": "left",
+          "frame": "grounds",
+          "args": [
+            3,
+            -3,
+            260,
+            3,
+            -3,
+            329,
+            3,
+            67,
+            398,
+            87.054,
+            -205.52,
+            57.607,
+            0,
+            0,
+            -18.059,
+            0,
+            65,
+            0
+          ],
+          "seconds": 3.3
+        },
+        {
+          "op": "hold",
+          "side": "both",
+          "frame": "table",
+          "args": [],
+          "seconds": 0.4
+        },
+        {
+          "op": "hold",
+          "side": "both",
+          "frame": "table",
+          "args": [],
+          "seconds": 0.56
+        }
+      ]
+    },
+    {
+      "task": "pour_water",
+      "round": 2,
+      "action": "finish",
+      "evidence": "The mug contains 75.99 ml of coffee, kettle flow has stopped, and the left hand securely holds the kettle upright.",
+      "commands": []
+    },
+    {
+      "task": "return_kettle",
+      "round": 1,
+      "action": "act",
+      "evidence": "The upright kettle is securely grasped with flow stopped, so I will lower it onto its original base and check support before release.",
+      "commands": [
+        {
+          "op": "pose",
+          "side": "left",
+          "frame": "lid",
+          "args": [
+            -83.554,
+            137.342,
+            351.926,
+            0,
+            0,
+            -18.059
+          ],
+          "seconds": 1.1
+        },
+        {
+          "op": "pose",
+          "side": "left",
+          "frame": "lid",
+          "args": [
+            -83.554,
+            137.342,
+            180.926,
+            0,
+            0,
+            -18.059
+          ],
+          "seconds": 1.5
+        },
+        {
+          "op": "pose",
+          "side": "left",
+          "frame": "lid",
+          "args": [
+            -83.554,
+            137.342,
+            162.926,
+            0,
+            0,
+            -18.059
+          ],
+          "seconds": 0.65
+        },
+        {
+          "op": "hold",
+          "side": "both",
+          "frame": "table",
+          "args": [],
+          "seconds": 0.2
+        }
+      ]
+    },
+    {
+      "task": "return_kettle",
+      "round": 2,
+      "action": "act",
+      "evidence": "The kettle is upright and supported on its base, so I will gradually release the handle, withdraw the left hand and wait for drainage.",
+      "commands": [
+        {
+          "op": "hand",
+          "side": "left",
+          "frame": "wrist",
+          "args": [
+            0.00128,
+            0.48057,
+            1.74231,
+            -1.43865,
+            -1.58053,
+            -1.45827,
+            -1.68295
+          ],
+          "seconds": 0.65
+        },
+        {
+          "op": "pose",
+          "side": "left",
+          "frame": "lid",
+          "args": [
+            -81.661,
+            146.305,
+            162.303,
+            0,
+            0,
+            -21.517,
+            -0.00349,
+            0.41663,
+            1.65522,
+            -1.33547,
+            -1.51803,
+            -1.35913,
+            -1.61845
+          ],
+          "seconds": 0.35
+        },
+        {
+          "op": "pose",
+          "side": "left",
+          "frame": "lid",
+          "args": [
+            -81.012,
+            155.289,
+            162.509,
+            0,
+            0,
+            -23.591,
+            -0.0074,
+            0.33609,
+            1.55105,
+            -1.1884,
+            -1.42432,
+            -1.21735,
+            -1.51141
+          ],
+          "seconds": 0.35
+        },
+        {
+          "op": "pose",
+          "side": "left",
+          "frame": "lid",
+          "args": [
+            -76.405,
+            167.175,
+            162.904,
+            0,
+            0,
+            -26.416,
+            -0.01481,
+            0.24474,
+            1.42428,
+            -1.04676,
+            -1.31754,
+            -1.06601,
+            -1.39072
+          ],
+          "seconds": 0.35
+        },
+        {
+          "op": "pose",
+          "side": "left",
+          "frame": "lid",
+          "args": [
+            -71.199,
+            182.321,
+            163.324,
+            0,
+            0,
+            -29.175,
+            -0.02248,
+            0.14377,
+            1.29563,
+            -0.89479,
+            -1.22221,
+            -0.90216,
+            -1.28194
+          ],
+          "seconds": 0.35
+        },
+        {
+          "op": "pose",
+          "side": "left",
+          "frame": "lid",
+          "args": [
+            -72.064,
+            192.025,
+            163.455,
+            0,
+            0,
+            -23.926,
+            -0.02913,
+            -0.01655,
+            1.09829,
+            -0.76184,
+            -1.15388,
+            -0.74414,
+            -1.19324
+          ],
+          "seconds": 0.35
+        },
+        {
+          "op": "pose",
+          "side": "left",
+          "frame": "lid",
+          "args": [
+            -72.064,
+            192.025,
+            245.455,
+            0,
+            0,
+            -23.926
+          ],
+          "seconds": 1
+        },
+        {
+          "op": "hold",
+          "side": "both",
+          "frame": "table",
+          "args": [],
+          "seconds": 0.5
+        },
+        {
+          "op": "wait_until",
+          "side": "both",
+          "frame": "drained",
+          "args": [],
+          "seconds": 10
+        }
+      ]
+    },
+    {
+      "task": "return_kettle",
+      "round": 3,
+      "action": "finish",
+      "evidence": "The kettle is upright on its original base, the left hand is withdrawn, and 99.95 ml of coffee has drained into the mug with flow stopped.",
+      "commands": []
+    },
+    {
+      "task": "pick_up_coffee",
+      "round": 1,
+      "action": "act",
+      "evidence": "The filled mug is supported beneath the filter and drainage is complete, so approach from the right with open fingers.",
+      "commands": [
+        {
+          "op": "pose",
+          "side": "right",
+          "frame": "grounds",
+          "args": [
+            -108,
+            -161,
+            52,
+            0,
+            0,
+            0,
+            0,
+            0.7,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "seconds": 1.2
+        },
+        {
+          "op": "pose",
+          "side": "right",
+          "frame": "grounds",
+          "args": [
+            -108,
+            -61,
+            52,
+            0,
+            0,
+            0
+          ],
+          "seconds": 0.9
+        }
+      ]
+    },
+    {
+      "task": "pick_up_coffee",
+      "round": 2,
+      "action": "act",
+      "evidence": "The open right hand is aligned beside the supported mug, so close the fingers, lift slightly, withdraw from the filter and raise the mug upright.",
+      "commands": [
+        {
+          "op": "hand",
+          "side": "right",
+          "frame": "wrist",
+          "args": [
+            0,
+            -0.616,
+            -0.924,
+            1.001,
+            0.924,
+            1.001,
+            0.924
+          ],
+          "seconds": 0.9
+        },
+        {
+          "op": "pose",
+          "side": "right",
+          "frame": "grounds",
+          "args": [
+            -108,
+            -61,
+            69,
+            0,
+            0,
+            0
+          ],
+          "seconds": 0.65
+        },
+        {
+          "op": "pose",
+          "side": "right",
+          "frame": "grounds",
+          "args": [
+            -108,
+            -191,
+            69,
+            0,
+            0,
+            0
+          ],
+          "seconds": 1.5
+        },
+        {
+          "op": "pose",
+          "side": "right",
+          "frame": "grounds",
+          "args": [
+            -108,
+            -191,
+            127,
+            0,
+            0,
+            0
+          ],
+          "seconds": 0.9
+        },
+        {
+          "op": "hold",
+          "side": "both",
+          "frame": "table",
+          "args": [],
+          "seconds": 0.7
+        }
+      ]
+    },
+    {
+      "task": "pick_up_coffee",
+      "round": 3,
+      "action": "finish",
+      "evidence": "The filled mug is upright and clear of the filter, with three right-finger contacts and verified pickup, so finish with the grasp maintained.",
+      "commands": []
+    },
+    {
+      "task": "serve_coffee",
+      "round": 1,
+      "action": "act",
+      "evidence": "The filled mug is upright with three finger contacts, so I will transport it to the serving position and lower it while maintaining the grasp.",
+      "commands": [
+        {
+          "op": "pose",
+          "side": "right",
+          "frame": "serve",
+          "args": [
+            -105.729473,
+            67.12882,
+            117,
+            0,
+            0,
+            -60
+          ],
+          "seconds": 1.7
+        },
+        {
+          "op": "pose",
+          "side": "right",
+          "frame": "serve",
+          "args": [
+            -105.729473,
+            67.12882,
+            48,
+            0,
+            0,
+            -60
+          ],
+          "seconds": 1.0
+        }
+      ]
+    },
+    {
+      "task": "serve_coffee",
+      "round": 2,
+      "action": "act",
+      "evidence": "The filled mug is upright and supported at the serving position, so I will release it and withdraw the right hand.",
+      "commands": [
+        {
+          "op": "hand",
+          "side": "right",
+          "frame": "wrist",
+          "args": [
+            0.0,
+            0.7,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "seconds": 0.9
+        },
+        {
+          "op": "shift",
+          "side": "right",
+          "frame": "table",
+          "args": [
+            -82.272413,
+            -47.5,
+            0
+          ],
+          "seconds": 0.9
+        },
+        {
+          "op": "shift",
+          "side": "right",
+          "frame": "table",
+          "args": [
+            0,
+            0,
+            160
+          ],
+          "seconds": 1.2
+        },
+        {
+          "op": "pose",
+          "side": "right",
+          "frame": "table",
+          "args": [
+            132,
+            -160,
+            275,
+            0.0,
+            0.0,
+            -20
+          ],
+          "seconds": 1.6
+        },
+        {
+          "op": "hold",
+          "side": "both",
+          "frame": "table",
+          "args": [],
+          "seconds": 0.7
+        }
+      ]
+    },
+    {
+      "task": "serve_coffee",
+      "round": 3,
+      "action": "finish",
+      "evidence": "The filled mug is upright and supported at the serving position, with zero finger contacts and the right hand withdrawn, so the task is complete.",
+      "commands": []
+    }
+  ],
+  "assistance": [],
+  "measurements": {
+    "t": 63.01,
+    "cup_mm": -0.0,
+    "error_mm": 322.1,
+    "cup_deg": 0.0,
+    "cup_fingers": 0,
+    "supported_s": 0.0,
+    "stroke_mm": 5.63,
+    "force_N": 1.14,
+    "activated": true,
+    "boiled": true,
+    "temp_C": 97.36,
+    "lift_mm": -0.11,
+    "jar_fingers": 0,
+    "handle_fingers": 0,
+    "palm_on_handle": false,
+    "fingers_through_handle": false,
+    "wrapped_s": 0.0,
+    "jar_deg": 0.04,
+    "max_deg": 66.92,
+    "spout_max_mm": 2.61,
+    "jet_s": 5.36,
+    "discharge_ml": 124.95,
+    "received_ml": 99.95,
+    "lost_ml": 0.0,
+    "prohibited": [],
+    "hand_wrist_jar_penetration_mm": 0.41,
+    "max_overlap_mm": 0.94
+  }
+}

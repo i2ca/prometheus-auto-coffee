@@ -1,0 +1,290 @@
+{
+  "simulation_only": true,
+  "model": "gpt-6.3-astra",
+  "mujoco": "3.17.0",
+  "protocol": "prometheus-primitives/1",
+  "examples": false,
+  "fixture_xy_m": [
+    0.315,
+    -0.175
+  ],
+  "localization": {
+    "mug": {
+      "visible": true,
+      "u": 691,
+      "v": 368,
+      "confidence": 100
+    }
+  },
+  "calibration": {
+    "object": "Upright cylinder, diameter 80 mm, rim height 89 mm.",
+    "right_tool": "At RPY [0,0,0] the center of the opposing fingertips is 110 mm forward and 58 mm left of the wrist, at wrist height. The open hand admits the cylinder from +Y relative to the wrist. Allow clearance above the rim before descending beside the cylinder. At low wrist Z the lateral reach is limited. Keep Y above -290 mm in table coordinates near the work surface.",
+    "right_open_rad": [
+      0.0,
+      0.7,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "right_full_flexion_rad": [
+      0.0,
+      -0.8,
+      -1.2,
+      1.3,
+      1.2,
+      1.3,
+      1.2
+    ],
+    "usable_flexion": "The 80 mm test cylinder fits at about 76\u201378 percent of full flexion, measured from zero radians. All joints use the same scale.",
+    "checks": "Grasp around mid-height, wrist clearance above table at least 46 mm. Check current hand image before closure. Verify opposing contacts before lifting. Lift >50 mm and remain stable >0.4 s. Keep fingers closed."
+  },
+  "earlier_attempt_before_preflight": "Unreachable target in pose \u00b7 right \u00b7 mug, residual 5.0 mm",
+  "backend": "sim",
+  "device": "MuJoCo",
+  "phase": "finished",
+  "action": "Maintain posture",
+  "metrics": {
+    "Time (s)": 8.5,
+    "Mug height (mm)": 82.7,
+    "Coffee (mL)": 0.0,
+    "Heater (\u00b0C)": 25.0,
+    "Kettle tilt (\u00b0)": 0.0,
+    "Spill (mL)": 0.0
+  },
+  "message": "All enabled tasks passed their measured checks.",
+  "policy": "astra",
+  "recording": false,
+  "execute": true,
+  "challenge": null,
+  "can_start": false,
+  "attestation": null,
+  "confirm_path": null,
+  "tasks": [
+    {
+      "number": 1,
+      "id": "pick_up_mug",
+      "title": "Pick up the mug",
+      "requirement": "Ready posture, empty open hands and an upright empty mug in reach.",
+      "status": "passed"
+    },
+    {
+      "number": 2,
+      "id": "place_mug_under_filter",
+      "title": "Place the mug under the filter",
+      "requirement": "Empty mug lifted upright in the right hand.",
+      "status": "skipped"
+    },
+    {
+      "number": 3,
+      "id": "turn_on_kettle",
+      "title": "Turn on the kettle",
+      "requirement": "Mug centered under the filter, released and right hand clear.",
+      "status": "skipped"
+    },
+    {
+      "number": 4,
+      "id": "wait_for_boil",
+      "title": "Wait for the water to boil",
+      "requirement": "Kettle on its base, heating started, hand clear of the switch.",
+      "status": "skipped"
+    },
+    {
+      "number": 5,
+      "id": "pick_up_kettle",
+      "title": "Pick up the kettle",
+      "requirement": "Boiling confirmed, heater off, kettle upright on its base.",
+      "status": "skipped"
+    },
+    {
+      "number": 6,
+      "id": "pour_water",
+      "title": "Pour hot water over the grounds",
+      "requirement": "Hot kettle lifted upright by its handle, mug still under the filter.",
+      "status": "skipped"
+    },
+    {
+      "number": 7,
+      "id": "return_kettle",
+      "title": "Return the kettle to its base",
+      "requirement": "Coffee in the mug, flow stopped and kettle held upright after pouring.",
+      "status": "skipped"
+    },
+    {
+      "number": 8,
+      "id": "pick_up_coffee",
+      "title": "Pick up the filled mug",
+      "requirement": "Kettle on its original base, hand withdrawn, coffee drained into the mug.",
+      "status": "skipped"
+    },
+    {
+      "number": 9,
+      "id": "serve_coffee",
+      "title": "Set the mug down for pickup",
+      "requirement": "Filled mug held clear of the filter, upright in the right hand.",
+      "status": "skipped"
+    }
+  ],
+  "current": null,
+  "decisions": [
+    {
+      "task": "pick_up_mug",
+      "round": 1,
+      "action": "act",
+      "evidence": "The empty mug is upright and supported, so I will approach from its right with open fingers and align at mid-height before checking the grasp.",
+      "commands": [
+        {
+          "op": "pose",
+          "side": "right",
+          "frame": "mug",
+          "args": [
+            -110,
+            -110,
+            145,
+            0,
+            0,
+            0,
+            0,
+            0.7,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "seconds": 1.5
+        },
+        {
+          "op": "pose",
+          "side": "right",
+          "frame": "mug",
+          "args": [
+            -110,
+            -110,
+            50,
+            0,
+            0,
+            0
+          ],
+          "seconds": 1.2
+        },
+        {
+          "op": "pose",
+          "side": "right",
+          "frame": "mug",
+          "args": [
+            -110,
+            -58,
+            50,
+            0,
+            0,
+            0
+          ],
+          "seconds": 1.2
+        },
+        {
+          "op": "hold",
+          "side": "both",
+          "frame": "table",
+          "args": [],
+          "seconds": 0.3
+        }
+      ]
+    },
+    {
+      "task": "pick_up_mug",
+      "round": 2,
+      "action": "act",
+      "evidence": "The open right hand is aligned around the supported mug at mid-height, so I will close to 77% flexion and check opposing contacts before lifting.",
+      "commands": [
+        {
+          "op": "hand",
+          "side": "right",
+          "frame": "wrist",
+          "args": [
+            0,
+            -0.616,
+            -0.924,
+            1.001,
+            0.924,
+            1.001,
+            0.924
+          ],
+          "seconds": 1.2
+        },
+        {
+          "op": "hold",
+          "side": "both",
+          "frame": "table",
+          "args": [],
+          "seconds": 0.4
+        }
+      ]
+    },
+    {
+      "task": "pick_up_mug",
+      "round": 3,
+      "action": "act",
+      "evidence": "All three right fingers contact the upright mug, so I will lift it vertically and hold the closed grasp for stability verification.",
+      "commands": [
+        {
+          "op": "shift",
+          "side": "right",
+          "frame": "table",
+          "args": [
+            0,
+            0,
+            85
+          ],
+          "seconds": 1.5
+        },
+        {
+          "op": "hold",
+          "side": "both",
+          "frame": "table",
+          "args": [],
+          "seconds": 0.7
+        }
+      ]
+    },
+    {
+      "task": "pick_up_mug",
+      "round": 4,
+      "action": "finish",
+      "evidence": "The empty mug is verified upright and stable above the table with all three right fingers maintaining contact, so the pickup is complete.",
+      "commands": []
+    }
+  ],
+  "assistance": [],
+  "measurements": {
+    "t": 8.5,
+    "cup_mm": 82.69,
+    "error_mm": 165.74,
+    "cup_deg": 0.54,
+    "cup_fingers": 3,
+    "supported_s": 0.0,
+    "stroke_mm": 0.0,
+    "force_N": 0.0,
+    "activated": false,
+    "boiled": false,
+    "temp_C": 25.0,
+    "lift_mm": -0.11,
+    "jar_fingers": 0,
+    "handle_fingers": 0,
+    "palm_on_handle": false,
+    "fingers_through_handle": false,
+    "wrapped_s": 0.0,
+    "jar_deg": 0.04,
+    "max_deg": 0.0,
+    "spout_max_mm": 0.0,
+    "jet_s": 0.0,
+    "discharge_ml": 0.0,
+    "received_ml": 0.0,
+    "lost_ml": 0.0,
+    "prohibited": [],
+    "hand_wrist_jar_penetration_mm": 0.41,
+    "max_overlap_mm": 0.41,
+    "serving_error_mm": 158.92
+  }
+}

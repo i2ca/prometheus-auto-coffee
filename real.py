@@ -42,7 +42,7 @@ from real_thermal import CASING_LIMIT_C, CASING_WARNING_C, WINDING_LIMIT_C
 from rim_fit import MIN_SUPPORT, AmbiguousRim, WeakRimEdges, refine
 from robot_io import configure_robot, open_robot
 from robot_signals import Frame, contact_kpa
-from stages import ALL_STAGES, STAGES, commands_for
+from stages import ALL_STAGES, STAGES
 from station import Console
 
 DEMO = Path(__file__).resolve().parent / "demo/head"
@@ -340,9 +340,16 @@ class Station:
         self.reference_frame = None
         self.plan = self.plan_sensor = self.review = self.approach = None
         self.info.update(challenge=None, observation_count=0, astra_review=None, guide_status=None,
-                         target=None, duration_s=None, objects=[], skills=None,
+                         target=None, duration_s=None, objects=[], skills=None, primitives=None,
                          depth_check=None, step=None, progress=0, close_heights=None,
                          close_target_mm=None, planned_heights=None)
+
+    def _check_pickup_plan(self):
+        # The preflighted primitives must still match the proposal shown to
+        # the operator, both at consent and before the first motion.
+        if (not self.execute or self.plan is None or self.plan.shadow or not self.plan.primitives
+                or self.info.get("primitives") != [c.as_dict() for c in self.plan.primitives]):
+            raise RuntimeError("No approved GPT pickup plan")
 
     def command(self, path, challenge=None, *, measured_mm=None):
         now = time.monotonic()
@@ -479,9 +486,8 @@ class Station:
                 if self.level_table:
                     check_height(self.info["target"], measured_mm)
                     self.measured_mm = measured_mm
-                if self.pickup and (self.plan is None or self.plan.shadow
-                                    or self.plan.requested_skills != commands_for((1,))):
-                    raise RuntimeError("No approved GPT pickup plan")
+                if self.pickup:
+                    self._check_pickup_plan()
                 self.heartbeat_received.clear()
                 self.lease_until = now + LEASE_S
                 self.info["phase"] = "moving"
@@ -676,7 +682,6 @@ class Station:
         current = self.bridge.read()
         unchanged(start, current)
         requested = None
-        slow_reach = False
         if plan_pickup:
             check_pose(current, initial_pose=True, check_support=self.execute)
             if not (MUG_X[0] <= xy[0] <= MUG_X[1] and MUG_Y[0] <= xy[1] <= MUG_Y[1]):
@@ -685,25 +690,22 @@ class Station:
                 raise ValueError("Pickup needs the measured camera mount.")
             self._repeat_observation(start, frame, target)
             self.event("deciding", "GPT-6.3 is reviewing the observed mug and measured joints…")
-            decision = real_policy.request_pickup(
-                folder, start, target, cancelled=self.cancelled,
+            requested = real_policy.request_pickup(
+                folder, start, target, diameter_m=setup.mug_diameter_m, cancelled=self.cancelled,
                 observation=self.info["observation_count"] or 1,
             )
-            slow_reach = decision == ("reach_mug_slow", "lift_mug")
-            requested = commands_for((1,)) if slow_reach else decision
-            if self.cancelled.is_set() or requested != commands_for((1,)):
+            if self.cancelled.is_set() or not requested:
                 raise RuntimeError("No valid stage 1 request")
-            pace = "slow" if slow_reach else "standard"
-            self.event("planning", f"Astra chose the {pace} approach and conditional lift. Checking path…",
-                       skills=list(decision))
+            self.event("planning", "Checking Astra's pickup primitives and conditional lift…",
+                       skills=[c.op for c in requested], primitives=[c.as_dict() for c in requested])
             current = self._repeat_observation(start, frame, target)
         if self.level_table and frame.sensor == "D435i":
             self.plan = MugPlan(current, xy, self.bench, shadow=not self.execute,
-                                requested_skills=requested, slow_reach=slow_reach,
+                                primitives=requested, cancelled=self.cancelled,
                                 table_offset_mm=target["table_offset_mm"])
         else:
             self.plan = MugPlan(current, xy, setup, shadow=not self.execute,
-                                requested_skills=requested, slow_reach=slow_reach)
+                                primitives=requested, cancelled=self.cancelled)
         self.plan_sensor = frame.sensor
         self.recheck()
         dump(
@@ -712,8 +714,7 @@ class Station:
                 shadow=self.plan.shadow,
                 close_target_mm=self.plan.close_height_mm,
                 planned_heights=self.plan.planned_heights,
-                skills=requested,
-                slow_reach=slow_reach,
+                primitives=[c.as_dict() for c in self.plan.primitives] if self.plan.primitives else None,
                 camera_timestamp=frame.timestamp,
                 target_joints="right arm and right Dex3",
                 contact_kpa=setup.contact_kpa,
@@ -828,9 +829,8 @@ class Station:
         self.finished = True
         try:
             self.guard()
-            if self.pickup and (not self.execute or self.plan is None or self.plan.shadow
-                                or self.plan.requested_skills != commands_for((1,))):
-                raise RuntimeError("No executable GPT pickup request")
+            if self.pickup:
+                self._check_pickup_plan()
             if not self.heartbeat_received.wait(LEASE_S):
                 raise RuntimeError("Dashboard heartbeat not confirmed. No motion started.")
             self.guard()

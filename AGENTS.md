@@ -12,6 +12,12 @@ Develop **one controller** for the simulated and physical Prometheus. The [share
 - Task 1 ends with a raised mug and closed finger targets after a bounded hold. A latched stop ends active control and can drop the mug. Never assume grip persists or continue sending motion commands after the stop. Tasks 2–9 have simulated motion only. [task_hardware.py](task_hardware.py) checks live physical observations and explicit operator confirmations of external results. The real kettle switch differs from the simulation.
 - The [five-stage demo](docs/skills.md) is a separate legacy simulation. [Original request](docs/initial-prompt.md) · [Sources and wikis](docs/sources.md).
 
+## Primitive interface
+
+Read [the protocol and experiment notes](docs/primitives.md) before changing a motion. Use `./prometheus --list-primitives` and `./prometheus --real_robot true --list-primitives` to inspect the profiles offline. [primitives.py](primitives.py) and [motion_control.py](motion_control.py) define the shared wire validation and motion interpretation. Keep external inference outside the servo. The [full-scene planner](task_policy.py) sends numerical demonstration batches by default. Use `--no-examples` to study planning without those batches. The [supervised station](pickup_primitives.py) has a fixed six-command envelope. Never expand its physical permissions from a simulation result.
+
+[simulators.py](simulators.py) is the explicit full-scene adapter registry. MuJoCo is the sole registered simulator. Future Isaac Sim work needs its own I/O and checkpoint format. Keep goal definitions, model decisions and units independent of the graphics or physics backend.
+
 ## Resume offline
 
 The sibling checkouts `../UnifoLM-WLA-Prometheus` and `../prometheus-vla` contain the Jetson services and source scene. No external weights are needed. Inspect the current branch and local edits. Preserve private station files and the existing Python 3.12 environment. See [setup](README.md#run-from-a-fresh-clone) for a fresh clone.
@@ -28,7 +34,7 @@ uname -m
 .venv/bin/python -c 'from gpt_cli import resolve_codex; print(resolve_codex())'
 ```
 
-Both previews exit before connecting. CLI discovery checks PATH and native VS Code bundles for Linux x64 and ARM64. A model call consumes quota. For a requested shared pickup test with synthetic images, use `./prometheus pickup --sim --execute --guide --review --video` or `./prometheus pickup --config config/pickup-sim.yaml`. Select the station on the command line. YAML has no command selector. See the [recorded trial](demo/pickup/head.mp4) and [independent measurements](demo/pickup/simulation-metrics.json). The new guidance and review were exercised in simulation only.
+Both previews exit before connecting. CLI discovery checks PATH and native VS Code bundles for Linux x64 and ARM64. A model call consumes quota. For a requested shared pickup test with synthetic images, use `./prometheus pickup --sim --execute --guide --review --video` or `./prometheus pickup --config config/pickup-sim.yaml`. Select the station on the command line. YAML has no command selector. See the [six-command trial](demo/primitives/pickup.json) and the [earlier video](demo/pickup/head.mp4). The new guidance and review were exercised in simulation only.
 
 ## On the DGX
 

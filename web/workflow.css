@@ -23,6 +23,21 @@ main { grid-template-columns: minmax(0, 1.55fr) minmax(415px, 1fr); }
 .requirement p { color: var(--muted); margin-top: 2px; }
 #controls { margin-top: 14px; padding-top: 13px; }
 #start { width: 100%; }
+#decisions { padding: 15px var(--gap) 6px; font-size: 13px; overflow-wrap: anywhere; }
+#decisions summary { cursor: pointer; font-weight: 600; padding-block: 10px; }
+#decisions summary::marker, #earlier-count { color: var(--teal); }
+#decisions summary:focus-visible { outline: 2px solid #1979d4; }
+#decisions .badge { display: inline-block; margin-left: 6px; padding: 3px 8px; font-size: 11px; }
+#decisions .evidence { color: var(--muted); padding-bottom: 9px; }
+#earlier, #decision-history .decision { border-top: 1px solid var(--rule); }
+#decision-history { max-height: 40vh; overflow-y: auto; }
+.commands { margin-bottom: 10px; padding: 0 12px; background: #f2f7fa; border-radius: 8px; }
+.commands:empty { display: none; }
+#latest-decision .commands { overflow-y: auto; max-height: clamp(160px, 24vh, 240px); }
+.commands li { display: block; padding-block: 8px; font-size: 13px; }
+.commands li + li { border-top: 1px solid var(--rule); }
+.commands .numeric { flex-shrink: 0; color: var(--teal); font-size: 12px; }
+.commands p { margin-top: 3px; font: 12px/1.55 var(--mono); color: var(--muted); }
 #count { font-size: 13px; color: var(--muted); }
 .sequence { overflow: hidden; }
 .sequence-head { padding-bottom: 14px; }

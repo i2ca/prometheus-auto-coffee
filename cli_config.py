@@ -6,13 +6,20 @@ from pathlib import Path
 
 import yaml
 
+from primitives import REGISTRY
+from simulators import simulator
 from task_machine import KEYS, task_id
 
 DEFAULT_FILE = Path(__file__).with_name("config.yaml")
 GLOBAL = {
     "real_robot": False,
+    "simulator": "mujoco",
     "execute": False,
     "policy": "astra",
+    "list-primitives": False,
+    "primitives": None,
+    "examples": True,
+    "max-decisions": 8,
     "video": False,
     "open-browser": True,
     "port": 0,
@@ -82,6 +89,19 @@ def checked(key, value, default):
         high = 5 if key == "stage" else 65535
         if type(value) is not int or not 0 <= value <= high:
             raise ValueError(f"expected an integer from 0 to {high}")
+    elif key == "simulator":
+        simulator({"simulator": value})
+    elif key == "primitives":
+        if (
+            not isinstance(value, list)
+            or not value
+            or any(not isinstance(v, str) or v not in REGISTRY for v in value)
+            or len(set(value)) != len(value)
+        ):
+            raise ValueError("expected a nonempty list of distinct primitive names")
+    elif key == "max-decisions":
+        if type(value) is not int or not 2 <= value <= 32:
+            raise ValueError("expected an integer from 2 to 32")
     elif key == "policy":
         if value not in ("astra", "local"):
             raise ValueError("expected astra or local")
@@ -136,7 +156,9 @@ def add_flags(parser, fields):
                 group.add_argument("--headless", dest=key, action="store_false")
         elif key in PAIRS:
             parser.add_argument(flag, dest=key, type=float, nargs=2, metavar=("X", "Y"))
-        elif key in ("port", "stage"):
+        elif key == "primitives":
+            parser.add_argument(flag, dest=key, type=lambda s: s.split(","), metavar="NAME,NAME")
+        elif key in ("port", "stage", "max-decisions"):
             parser.add_argument(flag, dest=key, type=int)
         elif key == "folder":
             parser.add_argument("folder", nargs="?")

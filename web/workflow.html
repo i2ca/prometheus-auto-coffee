@@ -83,6 +83,25 @@
         <p id="error" role="alert" hidden></p>
       </section>
 
+      <section class="panel" id="decisions" aria-labelledby="decisions-title" hidden>
+        <h2 id="decisions-title">Policy decisions</h2>
+        <div id="latest-decision"></div>
+        <details id="earlier" hidden>
+          <summary id="earlier-count"></summary>
+          <div id="decision-history"></div>
+        </details>
+        <template id="decision">
+          <details class="decision">
+            <summary>
+              <span class="turn"></span>
+              <span class="badge"></span>
+            </summary>
+            <p class="evidence"></p>
+            <ol class="commands" aria-label="Requested commands"></ol>
+          </details>
+        </template>
+      </section>
+
       <section class="panel sequence" aria-labelledby="sequence-title">
         <div class="sequence-head">
           <div class="row">

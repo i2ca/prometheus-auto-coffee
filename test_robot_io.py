@@ -16,13 +16,11 @@ import real
 import real_config
 import robot_io
 import sim_camera
+from pickup_primitives import parse_pickup
 from pickup_review import PickupReview
 from sim_body import BENCH, SimBody
 
-REACH = {"action": "reach_mug", "target": "mug"}
-LIFT = {"action": "lift_mug", "target": "hand"}
-AGAIN = {"skills": [{"action": "observe_again", "target": "mug"}]}
-SLOW = {"skills": [dict(REACH, action="reach_mug_slow"), LIFT]}
+AGAIN = {"decision": "observe_again", "commands": []}
 
 
 def forbidden(*args, **kwargs):
@@ -130,22 +128,25 @@ def make_station(tmp_path, backend, observations):
 
 
 def test_identical_observations_drive_identical_policy_and_plan(
-    tmp_path, observations, policy, monkeypatch
+    tmp_path, observations, policy, monkeypatch, pickup_reply
 ):
     # Replay into the Jetson adapter using the same intrinsics, without connecting.
     monkeypatch.setattr(real_config, "planning_issues", lambda *a, **k: [])
     monkeypatch.setattr(
         real_config, "projector", lambda args, q, frame: sim_camera.projector(q, frame)
     )
+    pickup_reply["commands"][1]["seconds"] = 1.08
     for name in ("sim", "real"):
         app = make_station(tmp_path, name, observations)
-        policy.extend([AGAIN, SLOW])
+        policy.extend([AGAIN, pickup_reply])
         app.command("/api/plan-pickup")
         app.process()
         snapshot = app.snapshot()
         assert snapshot["backend"] == name and snapshot["observation_count"] == 2
         assert snapshot["phase"] == "preview", snapshot["message"]
-        assert app.plan and app.plan.shadow and app.plan.slow_reach and not snapshot["challenge"]
+        assert app.plan and app.plan.shadow and not snapshot["challenge"]
+        assert snapshot["primitives"] == pickup_reply["commands"]
+        assert [c.as_dict() for c in app.plan.primitives] == snapshot["primitives"]
         with pytest.raises(RuntimeError):
             app.command("/api/start", "forged")
         np.testing.assert_allclose(snapshot["target"]["xy_m"], [0.300, -0.155], atol=0.002)
@@ -158,14 +159,16 @@ def test_identical_observations_drive_identical_policy_and_plan(
         assert read("real") == read("sim")
     data = json.loads((tmp_path / "sim/capture-02/policy-request.json").read_text())
     assert len(data["right_dex3"]["pad_mean_absolute_kpa"]) == 9 and data["observation"] == 2
+    plan = json.loads((tmp_path / "sim/capture-02/plan.json").read_text())
+    assert plan["primitives"] == pickup_reply["commands"]
 
 
 @pytest.mark.parametrize(
     "reply, count",
     [
         (AGAIN, 3),
-        ({"skills": [{"action": "stop", "target": "hand"}]}, 1),
-        ({"skills": [REACH, LIFT], "motors": [0]}, 1),
+        ({"decision": "stop", "commands": []}, 1),
+        ({"decision": "plan", "commands": [], "motors": [0]}, 1),
     ],
 )
 def test_no_execution_on_stop_or_unbounded_reply(tmp_path, observations, policy, reply, count):
@@ -181,6 +184,20 @@ def test_no_execution_on_stop_or_unbounded_reply(tmp_path, observations, policy,
         if reply == AGAIN
         else "GPT" in app.info["message"] or "Unexpected" in app.info["message"]
     )
+
+
+def test_invalid_last_primitive_prevents_all_planning(
+    tmp_path, observations, policy, pickup_reply, monkeypatch
+):
+    app = make_station(tmp_path, "sim", observations)
+    monkeypatch.setattr(real, "MugPlan", forbidden)
+    pickup_reply["commands"][-1]["seconds"] = 10
+    policy.append(pickup_reply)
+    app.command("/api/plan-pickup")
+    app.process()
+    assert not policy and not app.plan and not app.info["challenge"]
+    assert "Unapproved hold" in app.info["message"]
+    assert not (tmp_path / "sim/capture-01/plan.json").exists()
 
 
 def test_review_needs_a_distinct_image_after_the_stop(tmp_path, observations, monkeypatch):
@@ -261,18 +278,49 @@ def test_approach_vote_is_strict_and_nonblocking(tmp_path, observations, policy,
         gate.check(closing=True)
 
 
-def test_slow_approach_preserves_the_waypoints_and_limits(observations):
+def test_independent_pose_timing_preserves_the_waypoints_and_limits(observations, pickup_reply):
     from real_motion import MugPlan
-    from stages import commands_for
 
     _, state = observations
 
-    def make(slow):
-        return MugPlan(
-            state, (0.300, -0.155), BENCH, requested_skills=commands_for((1,)), slow_reach=slow
-        )
+    def make():
+        commands = parse_pickup(pickup_reply["commands"], BENCH.mug_diameter_m)
+        return MugPlan(state, (0.300, -0.155), BENCH, primitives=commands)
 
-    normal, careful = make(False), make(True)
-    for a, b in zip(normal.segments, careful.segments, strict=True):
+    normal = make()
+    pickup_reply["commands"][0]["seconds"] = 0.99
+    pickup_reply["commands"][2]["seconds"] = 1.08
+    careful = make()
+    for a, b, factor in zip(normal.segments, careful.segments, (1.1, 1, 1.2, 1, 1, 1), strict=True):
         np.testing.assert_array_equal(a.samples, b.samples)
-        assert b.duration == pytest.approx(a.duration * (1.2 if a.kind == "reach" else 1))
+        assert b.duration == pytest.approx(a.duration * factor)
+
+
+def test_primitives_follow_the_measured_tilt_and_original_grip(observations, pickup_reply):
+    from engine import CLOSE, OPEN
+    from real_motion import MugPlan
+
+    state = replace(observations[1], rpy=np.array([0.02, -0.015, 0.0]))
+    commands = parse_pickup(pickup_reply["commands"], BENCH.mug_diameter_m)
+    plan = MugPlan(state, (0.300, -0.155), BENCH, primitives=commands, table_offset_mm=58)
+    normal = plan.table_basis[:, 2]
+    assert abs(normal[0]) > 0.01 and abs(normal[1]) > 0.01
+    rim = plan.table_point + [0, 0, BENCH.mug_height_m / normal[2]]
+    base = rim - BENCH.mug_height_m * normal
+    # Compare FK with the station's original geometry, including the 57 mm
+    # grasp height for a 70 mm mug and the 55 mm shift along the table normal.
+    offsets_mm = [
+        (-110, -111, 157),
+        (-110, -101, 83),
+        (-110, -53, 57),
+        (-110, -53, 57),
+        (-110, -53, 112),
+        (-110, -53, 112),
+    ]
+    for segment, offset in zip(plan.segments, offsets_mm, strict=True):
+        plan.sim.q[29:43] = segment.samples[-1]
+        p, rotation = plan.sim.pose("right")
+        np.testing.assert_allclose(plan.table_basis.T @ (p - base) * 1000, offset, atol=1)
+        np.testing.assert_allclose(rotation, plan.table_basis, atol=0.01)
+        expected = OPEN if segment.kind == "reach" else 0.77 * CLOSE
+        np.testing.assert_allclose(segment.samples[-1, 7:], expected, atol=1e-12)

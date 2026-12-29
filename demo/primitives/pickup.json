@@ -1,0 +1,126 @@
+{
+  "simulation_only": true,
+  "model": "gpt-6.3-astra",
+  "mujoco": "3.17.0",
+  "protocol": "prometheus-primitives/1",
+  "fixture_xy_m": [
+    0.31,
+    -0.17
+  ],
+  "level_table": true,
+  "table_mm": 58,
+  "localization": {
+    "mug": {
+      "visible": true,
+      "u": 510,
+      "v": 278,
+      "confidence": 100
+    }
+  },
+  "decision": {
+    "decision": "plan",
+    "commands": [
+      {
+        "op": "pose",
+        "side": "right",
+        "frame": "mug",
+        "args": [
+          -110,
+          -111,
+          157,
+          0,
+          0,
+          0,
+          0,
+          0.7,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "seconds": 0.9
+      },
+      {
+        "op": "pose",
+        "side": "right",
+        "frame": "mug",
+        "args": [
+          -110,
+          -101,
+          83,
+          0,
+          0,
+          0
+        ],
+        "seconds": 1.0
+      },
+      {
+        "op": "pose",
+        "side": "right",
+        "frame": "mug",
+        "args": [
+          -110,
+          -53,
+          57,
+          0,
+          0,
+          0
+        ],
+        "seconds": 1.08
+      },
+      {
+        "op": "hand",
+        "side": "right",
+        "frame": "wrist",
+        "args": [
+          0,
+          -0.616,
+          -0.924,
+          1.001,
+          0.924,
+          1.001,
+          0.924
+        ],
+        "seconds": 0.9
+      },
+      {
+        "op": "shift",
+        "side": "right",
+        "frame": "table",
+        "args": [
+          0,
+          0,
+          55
+        ],
+        "seconds": 0.9
+      },
+      {
+        "op": "hold",
+        "side": "both",
+        "frame": "table",
+        "args": [],
+        "seconds": 1.0
+      }
+    ]
+  },
+  "guide": {
+    "decision": "continue"
+  },
+  "assessment": {
+    "outcome": "lift_observed",
+    "reason": "The mug appears larger and its rim rises relative to the stationary background, remaining elevated in the closed hand after the stop with no visible slip or loss of grip."
+  },
+  "measurements": {
+    "simulation_only": true,
+    "samples": 10290,
+    "step_s": 0.002,
+    "peak_lift_mm": 48.76637652112981,
+    "time_above_40mm_s": 2.036,
+    "final_displacement_mm": [
+      -8.668702612443624,
+      -0.501831806027836,
+      48.76637652112981
+    ]
+  }
+}

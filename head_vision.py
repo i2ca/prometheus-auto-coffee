@@ -47,7 +47,7 @@ SWITCH_POINT = {
 }
 
 
-def request(frame, kinds, directory, *, cli=None):
+def request(frame, kinds, directory, *, cli=None, cancelled=None):
     """Ask once for all requested landmarks. Archive the input and raw reply."""
     if frame.ndim != 3 or frame.shape[2] != 3 or frame.dtype != np.uint8 or not frame.size:
         raise ValueError("Provide a uint8 RGB image.")
@@ -75,7 +75,8 @@ If missing, ambiguous or too occluded, return visible=false, u=-1, v=-1, confide
     (folder / "prompt.txt").write_text(prompt)
     spec = folder / "schema.json"
     dump(spec, schema)
-    reply = codex(cli or resolve_codex(), image, prompt, spec)
+    options = {} if cancelled is None else {"cancelled": cancelled}
+    reply = codex(cli or resolve_codex(), image, prompt, spec, **options)
     dump(folder / "reply.json", reply)
     if not isinstance(reply, dict) or set(reply) != set(kinds):
         raise ValueError("Unexpected landmarks in GPT response.")

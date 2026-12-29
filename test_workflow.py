@@ -16,6 +16,7 @@ import robot_io
 import task_policy
 import workflow
 from cli_config import DEFAULTS
+from coffee_capabilities import COFFEE
 from task_machine import TASKS, Blocked
 
 
@@ -168,9 +169,31 @@ def test_astra_cannot_jump_tasks_or_add_motor_commands(tmp_path, monkeypatch, re
     model = Mock(return_value=reply)
     monkeypatch.setattr(gpt_cli, "codex", model)
     frame = np.zeros((8, 8, 3), dtype=np.uint8)
+    port = SimpleNamespace(capabilities=COFFEE, observe=lambda: (frame, {}), verified=lambda: False)
     with pytest.raises(Blocked):
-        task_policy.approve(TASKS[0], frame, np.zeros(43), np.zeros(43), tmp_path, Event())
+        task_policy.run_goal(TASKS[0], port, tmp_path, Event(), policy="astra")
     model.assert_called_once()
     schema = json.loads(model.call_args.args[3].read_text())
-    assert schema["properties"]["action"]["enum"] == [TASKS[0].id, "stop"]
+    assert schema["properties"]["action"]["enum"] == ["act", "observe", "finish", "stop"]
     assert not schema["additionalProperties"]
+
+
+def test_new_simulator_is_registered_without_a_planner_fork(tmp_path, monkeypatch):
+    import simulators
+
+    port = SimpleNamespace(after=None)
+    factory = Mock(return_value=nullcontext(port))
+    spec = simulators.Simulator(
+        "Synthetic fixture", "test/1", COFFEE.restrict(["shift", "hold"]), factory
+    )
+    monkeypatch.setitem(simulators.SIMULATORS, "fixture", spec)
+    opts = DEFAULTS | {"simulator": "fixture"}
+    app = workflow.Workflow(opts, tmp_path)
+    with ExitStack() as stack:
+        app._setup(stack)
+        assert app.port is port and app.machine.selected == TASKS
+        assert app.snapshot()["device"] == "Synthetic fixture"
+        assert list(launcher.vocabulary(opts)["operations"]) == ["shift", "hold"]
+    factory.assert_called_once()
+    with pytest.raises(ValueError, match="physical"):
+        simulators.simulator(opts | {"real_robot": True})

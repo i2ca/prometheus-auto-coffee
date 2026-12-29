@@ -4,15 +4,17 @@ import json
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
+from threading import Event
 
 import numpy as np
 from scipy.spatial.transform import Rotation
 
 import skills
 from engine import ARM, HAND, OPEN, Sim, min_jerk, mj
+from motion_control import execute
+from pickup_primitives import PICKUP_CAPABILITIES, POSE_SECONDS, WRIST_HEIGHT_MM, check_pickup
 from rim_fit import supported_mug_size
 from robot_signals import HAND_MAX, HAND_MIN, contact_kpa
-from stages import commands_for
 
 # The legacy physical trial expects 'gravacao'. Shadow starts at the measured joints.
 START_LEFT = np.array([-0.7454, 1.0384, 0.3919, 0.8143, -0.0516, -0.1821, 0.1864])
@@ -188,30 +190,66 @@ class Segment:
         return self.samples[i] + (t - i) * (self.samples[i + 1] - self.samples[i])
 
 
+class _PickupPort:
+    """Resolve primitives relative to the mug base, then preflight in pelvis axes.
+
+    The port has no robot connection. The shared interpreter visits a fully
+    validated batch once, before any operator challenge can be issued.
+    """
+
+    capabilities = PICKUP_CAPABILITIES
+
+    def __init__(self, plan, base):
+        self.plan = plan
+        self.base = base
+        self.labels = iter(("Open the right hand", "Lower the hand beside the mug",
+                            "Position the fingers around the mug", "Close all three fingers",
+                            "Lift the mug"))
+
+    def origin(self, frame):
+        return np.zeros(3)  # The only permitted anchor is the measured mug base.
+
+    def wrist(self, side):
+        # Begin the shift at the FK solution of the last commanded pose.
+        # All permitted wrist rotations are upright in table coordinates.
+        p, _ = self.plan.pose(side)
+        return self.plan.table_basis.T @ (p - self.base), np.eye(3)
+
+    def move(self, command, target):
+        p, rotation = target.position, target.rotation
+        if p is not None:
+            p = self.base + self.plan.table_basis @ p
+            rotation = self.plan.table_basis @ rotation
+        self.plan.move(command.side, p, rotation, target.hand, command.seconds, next(self.labels))
+
+    def maintain(self, command):
+        self.plan.wait(command.seconds, "Hold the mug steady")
+
+
 class MugPlan:
-    """Adapt the existing skill's move/pose calls to a preflighted joint trajectory.
+    """Convert a constrained pickup into a preflighted joint trajectory.
 
     MuJoCo provides FK, inverse kinematics, geometric checks and gravity only.
     No simulator steps, simulated object poses or simulator torques are sent.
     """
 
-    def __init__(self, initial, xy, bench, *, shadow=False, requested_skills=None, table_offset_mm=None, slow_reach=False):
+    def __init__(self, initial, xy, bench, *, shadow=False, primitives=None, table_offset_mm=None,
+                 cancelled=None):
         self.shadow = shadow
-        self.requested_skills = requested_skills
-        self.slow_reach = slow_reach
+        self._primitives = None
         if not bench.supports_geometry(shadow=shadow):
             raise ValueError("Unsupported table height or mug dimensions for this plan")
-        if requested_skills is not None and requested_skills != commands_for((1,)):
-            raise ValueError("Unrecognized stage 1 skill sequence")
-        check_pose(initial, shadow=shadow, initial_pose=requested_skills is not None,
-                   check_support=not shadow and requested_skills is not None)
+        if primitives is not None:
+            check_pickup(primitives, bench.mug_diameter_m)
+        check_pose(initial, shadow=shadow, initial_pose=primitives is not None,
+                   check_support=not shadow and primitives is not None)
         x, y = xy
         if not (MUG_X[0] <= x <= MUG_X[1] and MUG_Y[0] <= y <= MUG_Y[1]):
             raise ValueError("Mug outside right-hand test area. Rim center must be 265–390 mm forward "
                              "and 115–255 mm to the right of the pelvis.")
         self.start = initial
         if table_offset_mm is not None:
-            if not shadow and (not bench.prometheus_mug or requested_skills is None):
+            if not shadow and (not bench.prometheus_mug or primitives is None):
                 raise ValueError("Level-table execution requires the verified mug profile")
             up = Rotation.from_euler("xy", initial.rpy[:2]).as_matrix()[2]
             local_z = (table_offset_mm / 1000 - up[:2] @ xy) / up[2]
@@ -245,10 +283,10 @@ class MugPlan:
         # Update constant transforms after changing the static table body.
         mj.mj_setConst(m, sim.d)
         sim.q[:] = initial.q
-        from_rest = shadow and requested_skills is None and right_at_rest(initial)
+        from_rest = shadow and primitives is None and right_at_rest(initial)
         if not from_rest:
             sim.q[DEX] = np.clip(initial.q[DEX], HAND_MIN, HAND_MAX)
-        if shadow or requested_skills is not None:
+        if shadow or primitives is not None:
             lo, hi = m.jnt_range[RIGHT].T
             if np.any((initial.q[RIGHT] < lo) | (initial.q[RIGHT] > hi)):
                 raise ValueError("Measured right arm outside model joint limits")
@@ -272,25 +310,19 @@ class MugPlan:
         # The simulated wrist height leaves just 3 mm under the finger mesh.
         # Shift the grasp up 10 mm and check clearance again during execution.
         # Use the same palm clearance relative to the measured wall in both modes.
-        self.close_height_mm = 57.0
+        self.close_height_mm = WRIST_HEIGHT_MM
         self.height_samples = []
-        approach = dict(table_z=table, wrist_height=self.close_height_mm / 1000,
-                        diameter=bench.mug_diameter_m)
-        if requested_skills is None:
-            skills.pick_cup(self, xy, height=0.055, **approach)
+        if primitives is None:
+            # Legacy measured-pose preview. Never accepted by the Astra station.
+            skills.pick_cup(self, xy, height=0.055, table_z=table,
+                            wrist_height=self.close_height_mm / 1000, diameter=bench.mug_diameter_m)
         else:
             # The detected XY describes the rim. Follow gravity down to the
             # mug base, then express all offsets in the tabletop frame.
             normal = self.table_basis[:, 2]
             base = self.table_point + bench.mug_height_m * (np.array([0., 0., 1.]) / normal[2] - normal)
-            approach.update(table_z=base[2], basis=self.table_basis)
-            for command in requested_skills:
-                if command == "reach_mug":
-                    skills.reach_cup(self, base[:2], **approach)
-                elif command == "lift_mug":
-                    skills.lift_cup(self, height=0.055, basis=self.table_basis)
-                else:
-                    raise ValueError("Unsupported pickup skill")
+            self._primitives = execute(_PickupPort(self, base), [c.as_dict() for c in primitives],
+                                       cancelled if cancelled is not None else Event())
         if [s.kind for s in self.segments[first_pickup:]] != ["reach", "reach", "reach", "close", "lift", "hold"]:
             raise ValueError("Unexpected mug skill sequence")
         # The last bounded hold keeps the raised arm and closed fingers at
@@ -298,6 +330,10 @@ class MugPlan:
         self.duration = sum(s.duration for s in self.segments)
         if self.duration > 45:
             raise ValueError("Arm path exceeds the trial duration budget")
+
+    @property
+    def primitives(self):
+        return self._primitives
 
     def _shadow_transition(self, label, arm, fingers):
         if not self.shadow:
@@ -381,10 +417,11 @@ class MugPlan:
         speeds = np.r_[np.full(7, 0.19), np.full(7, 0.75)]
         required = np.max(np.abs(np.diff(q, axis=0)) / speeds, axis=1)
         if kind == "reach":
-            minimum = max(sec / len(required), 0.8 * required.max())
+            # Scale the already speed-limited approach by 1.00–1.20. Merely
+            # increasing a nominal duration would typically have no effect.
+            minimum = max(POSE_SECONDS[0] / len(required), 0.8 * required.max())
             times = np.r_[0, np.cumsum(np.maximum(required, minimum))]
-            if self.slow_reach:
-                times *= 1.2
+            times *= max(1.0, sec / POSE_SECONDS[0])
             self.segments.append(Segment(action, q, float(times[-1]), kind, times))
         else:
             duration = max(sec, float(required.max()) * len(required))
@@ -462,13 +499,13 @@ def run_trial(plan, bridge, guard, report, *, capture=None, trace=None, guide=No
         raise RuntimeError("A validated Dex3 contact threshold is required.")
     guard()
     current = bridge.read()
-    check_pose(current, initial_pose=plan.requested_skills is not None,
-               check_support=plan.requested_skills is not None)
+    check_pose(current, initial_pose=plan.primitives is not None,
+               check_support=plan.primitives is not None)
     unchanged(plan.start, current)
     contact_kpa(current.pressure, current.pressure)
     current = bridge.arm()
     unchanged(plan.start, current)
-    if plan.requested_skills is not None:
+    if plan.primitives is not None:
         check_pose(current, initial_pose=True, check_support=True)
     guide_sent = False
     done = 0

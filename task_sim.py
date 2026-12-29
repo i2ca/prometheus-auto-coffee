@@ -4,18 +4,20 @@ from pathlib import Path
 
 import numpy as np
 
-import serving
-import skills
 from camera import snap
+from coffee_examples import examples
+from coffee_motion import CoffeeMotion
 from engine import TABLE, Sim, build, mj
 from monitor import Bench, tilt
 from task_checkpoint import restore_checkpoint, save_checkpoint
 from task_machine import KEYS, Blocked
+from task_policy import run_goal
 from vision import detect
 
 
 class SimTasks:
-    def __init__(self, options, folder, cancelled, publish):
+    def __init__(self, options, folder, cancelled, publish, notify=lambda event: None):
+        self.notify = notify
         self.options = options
         self.folder = Path(folder)
         self.cancelled = cancelled
@@ -26,7 +28,7 @@ class SimTasks:
         self.bench = Bench(self.sim)
         self.after, self.landmarks = None, {}
         self.assistance = []
-        self.goal = options["serve-xy"] or serving.SERVE_XY
+        self.goal = options["serve-xy"] or (0.315, -0.335)
         if options["resume"]:
             self.after, self.landmarks = restore_checkpoint(
                 options["resume"], self.sim, self.bench, self.scene
@@ -53,6 +55,13 @@ class SimTasks:
     def frame(self):
         return snap(self.renderer, self.sim.d, "head_camera", self.bench.flow)
 
+    def measurements(self):
+        report = self.bench.report()
+        report["serving_error_mm"] = round(
+            1000 * float(np.linalg.norm(self.bench.cup.xpos[:2] - self.goal)), 2
+        )
+        return report
+
     def metrics(self):
         b = self.bench
         return {
@@ -73,11 +82,43 @@ class SimTasks:
         if sim.steps % 50 == 0 and (self.options["video"] or self.options["open-browser"]):
             self.publish(sim.action, self.metrics(), self.frame())
 
-    def _target(self, name):
-        # Motion targets come from RGB. Object transforms are reserved for the verifier.
-        xy = detect(snap(self.renderer, self.sim.d, "mapa"), name)
-        self.landmarks[name] = xy.tolist()
-        return xy
+    def _localize(self, task, directory):
+        name = {
+            "pick_up_mug": "mug",
+            "place_mug_under_filter": "grounds",
+            "turn_on_kettle": "switch",
+            "pick_up_kettle": "lid",
+            "pour_water": "grounds",
+        }.get(task.id)
+        if name is None:
+            return
+        if self.options["policy"] == "local":
+            xy = detect(snap(self.renderer, self.sim.d, "mapa"), name)
+            self.landmarks[name] = xy.tolist()
+            return
+        # The full Astra loop uses only the head RGB and calibration, never the map camera.
+        from gpt_cli import dump
+        from head_vision import Camera, measure, request
+
+        frame = self.frame()
+        folder = directory / "localization"
+        print(f"Locate {name} in the head image", flush=True)
+        response = request(frame, [name], folder, cancelled=self.cancelled)
+        camera = Camera.from_mujoco(self.sim.m, self.sim.d, frame.shape)
+        target = measure(frame, name, response, camera, TABLE)
+        dump(folder / "estimate.json", target)
+        self.landmarks[name] = target["xy_m"]
+
+    def verified(self, task):
+        return self._valid(task.id)
+
+    def _withdrawn(self, side, object_name, clearance):
+        """Opening a Dex3 can end all contacts while the object is still between its fingers."""
+        for pair in self.bench.contacts:
+            if object_name in pair and any(name.startswith(("right_", "left_")) for name in pair):
+                return False
+        wrist, _ = self.sim.pose(side, measured=True)
+        return np.linalg.norm(wrist - self.sim.d.body(object_name).xpos) > clearance
 
     def _valid(self, state):
         b = self.bench
@@ -97,10 +138,12 @@ class SimTasks:
         if state == "pick_up_mug":
             return mug_up and not filled
         if state == "place_mug_under_filter":
-            return b.passed(2) and not filled
+            # The released wrist is about 130 mm from the mug, over 190 mm after retreat.
+            return b.passed(2) and not filled and self._withdrawn("right", "copo", 0.16)
         if state == "turn_on_kettle":
             started = b.human_started or (b.peak_stroke > 0.0028 and b.peak_force > 0.5)
-            return b.passed(2) and on_base and started and (b.heat.on or hot)
+            released = b.stroke[0] < 0.001 and not any("chave" in pair for pair in b.contacts)
+            return b.passed(2) and on_base and started and released and (b.heat.on or hot)
         if state == "wait_for_boil":
             return b.passed(2) and on_base and hot
         if state == "pick_up_kettle":
@@ -114,8 +157,9 @@ class SimTasks:
                 and b.passed(2)
                 and b.water.filter_ml < 0.05
                 and np.linalg.norm(b.jar.xpos[:2] - b.base.xpos[:2]) < 0.015
-                and not b.fingers("left", "chaleira")
-                and not b.grip.palm
+                and not b.grip.through
+                # The wrist clears the handle as it retreats from 253 to 308 mm.
+                and self._withdrawn("left", "chaleira", 0.27)
             )
         if state == "pick_up_coffee":
             return filled and mug_up and on_base and b.cup_error() > 0.09
@@ -124,7 +168,7 @@ class SimTasks:
                 filled
                 and on_base
                 and b.has("copo", "mesa")
-                and not b.fingers("right", "copo")
+                and self._withdrawn("right", "copo", 0.16)
                 and tilt(b.cup) < 5
                 and np.linalg.norm(b.cup.xpos[:2] - self.goal) < 0.015
             )
@@ -143,55 +187,21 @@ class SimTasks:
                     f"Check the scene or resume after {key}."
                 )
             raise RuntimeError(f"Unverified result for {task.id}: {task.result}")
-        if before and self.options["policy"] == "astra":
-            from task_policy import approve
-
-            approve(
-                task,
-                self.frame(),
-                self.sim.d.qpos[:43],
-                self.sim.d.qvel[:43],
-                self.folder,
-                self.cancelled,
-            )
 
     def perform(self, task):
-        s, b = self.sim, self.bench
-        match task.id:
-            case "pick_up_mug":
-                skills.pick_cup(s, self._target("mug"))
-            case "place_mug_under_filter":
-                skills.place_cup(s, self._target("grounds"), self._target("mug"))
-            case "turn_on_kettle":
-                skills.press_switch(s, self._target("switch"))
-                return
-            case "wait_for_boil":
-                for _ in range(125):
-                    if b.boiled or not b.heat.on:
-                        break
-                    s.wait(0.04, "Wait for automatic shutoff")
-                if not b.boiled:
-                    raise Blocked("No automatic shutoff detected.")
-            case "pick_up_kettle":
-                skills.pick_kettle(s, self._target("lid"))
-            case "pour_water":
-                skills.pour(s, self._target("grounds"))
-            case "return_kettle":
-                serving.return_kettle(s, self.landmarks["lid"])
-                for _ in range(100):
-                    if b.water.filter_ml < 0.05:
-                        break
-                    s.wait(0.1, "Wait for the last drops")
-                return
-            case "pick_up_coffee":
-                serving.lift_coffee(s, self.landmarks["grounds"])
-                return
-            case "serve_coffee":
-                serving.serve_coffee(s, self.goal)
-                return
-            case _:
-                raise ValueError(task.id)
-        s.wait(0.56)
+        folder = self.folder / "decisions" / f"{task.number:02d}-{task.id}"
+        self._localize(task, folder)
+        local = self.options["policy"] == "local"
+        run_goal(
+            task,
+            CoffeeMotion(self, task),
+            folder,
+            self.cancelled,
+            policy=self.options["policy"],
+            demonstrations=examples(task.id) if local or self.options.get("examples", True) else (),
+            max_decisions=self.options.get("max-decisions", 8),
+            notify=self.notify,
+        )
 
     def commit(self, task):
         if self.cancelled.is_set():

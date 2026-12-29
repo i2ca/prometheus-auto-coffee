@@ -1,0 +1,42 @@
+% Include with \input{docs/primitives.tex}. Uses only standard LaTeX.
+\begin{table*}[t]
+\centering
+\small
+\caption{Prometheus motion primitives (protocol v1). Counts refer to a
+single nine-task MuJoCo run with numerical demonstrations.}
+\label{tab:prometheus-primitives}
+\begingroup
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.22}
+\begin{tabular}{@{}l p{0.28\linewidth} p{0.35\linewidth} r@{}}
+\hline
+Operation & Arguments & Effect & Calls \\
+\hline
+\texttt{pose} & $\mathbf{p},\theta$, optional $\mathbf{h}$ &
+Move one wrist relative to a named origin. Optionally coordinate the fingers. & 39 \\
+\texttt{shift} & $\Delta\mathbf{p}$ &
+Translate the wrist target in table axes while retaining its orientation and finger targets. & 5 \\
+\texttt{hand} & $\mathbf{h}$ &
+Change seven finger targets at a fixed wrist target. & 6 \\
+\texttt{pivot} & $\mathbf{P}_0,\mathbf{P}_c,\mathbf{P}_1,\mathbf{v},
+\theta_0,k,\alpha_0,\alpha_1$ &
+Rotate a grasped tool about a point following a quadratic B\'ezier curve. & 2 \\
+\texttt{hold} & No additional arguments &
+Maintain the current targets for a finite interval. & 17 \\
+\texttt{wait\_until} & Named sensor condition &
+Maintain the targets until the condition holds or the timeout expires. & 2 \\
+\hline
+\end{tabular}
+\par\smallskip
+\begin{minipage}{0.98\linewidth}
+\footnotesize
+Every command specifies a side, a reference frame or condition, and a duration
+or timeout in seconds. Positions and offsets are in millimetres. Wrist
+orientations use extrinsic XYZ angles in degrees. The Dex3 vector
+$\mathbf{h}$ contains three thumb, two middle and two index angles in
+radians. The pivot axis $k$ is a table axis. The supervised pickup station
+permits only \texttt{pose}, \texttt{hand}, \texttt{shift} and \texttt{hold}
+under additional constraints.
+\end{minipage}
+\endgroup
+\end{table*}

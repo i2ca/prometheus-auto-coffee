@@ -78,7 +78,7 @@ Use `--only-task 1` or `--only-task pick_up_mug` to replace the entire selection
 
 With no explicit start, the first eligible task follows the checkpoint. A requested start at or before the saved task is invalid. The simulator restores the integration state, control targets, contacts, camera landmarks, heater and liquid state. The [loader](../task_checkpoint.py) checks the checksum, scene, compiled model and MuJoCo version. Use the same scene options that created the file. Regenerate the samples locally with the offline profile if the model changes.
 
-Every run prints a new directory in `runs/`. A simulated workflow writes `report.json`, `checkpoints/NN-task.json`, optional Astra evidence in `decisions/` and optional `head.mp4`. The recording samples simulated time at 10 Hz and includes task boundaries. Inference delays do not advance physics. The [dedicated RGB-D pickup trial](shared-pickup.md) uses a different fixture for transfer experiments. Use task 1 of the full scene to generate checkpoints for task 2.
+Every run prints a new directory in `runs/`. A simulated workflow writes `report.json`, `checkpoints/NN-task.json`, per-round command records and optional Astra evidence in `decisions/` and optional `head.mp4`. The recording samples simulated time at 10 Hz and includes task boundaries. Inference delays do not advance physics. The [dedicated RGB-D pickup trial](shared-pickup.md) uses a different fixture for transfer experiments. Use task 1 of the full scene to generate checkpoints for task 2.
 
 ## One device per run
 
@@ -98,6 +98,12 @@ For a physical restart, use `--start-at` with a locally verified starting state,
 
 ## Where decisions and measurements come from
 
-In the full simulation, [Astra](../task_policy.py) receives the head image, upper-body joint angles and rates, the checked starting condition and the proposed task. It may approve that task or stop. The Codex CLI needs an authenticated account with access to `gpt-6.3-astra`. The local policy bypasses the model. Both use the same [scene adapter](../task_sim.py), calibrated overhead RGB landmarks, local controllers and contact checks. [Serving motions](../serving.py) check support before release. The simulator uses accelerated heating, simplified flow and a fixed pelvis. Its spill measurement concerns the modeled flow and does not measure sloshing during transport.
+The [Astra planner](../task_policy.py) receives a head image, upper-body joint angles and rates, wrist targets and measurements, sensor feedback and the current goal. It proposes numerical commands and receives another observation after each batch. The local controller checks the plan, guards contact and evaluates the resulting state. The [web console](../demo/primitives/console.png) shows each requested batch under **Policy decisions**. See the [primitive catalog, adapter contract and experiment records](primitives.md).
+
+Use `--list-primitives` to inspect capabilities. The YAML `primitives` list or `--primitives pose,hand,shift,hold` restricts them. The full-scene Astra policy receives [numerical demonstrations](../coffee_examples.py) by default. Use `--no-examples` to omit the sequence and `--max-decisions N` to bound calls to the planner per goal. Localization calls are separate. Astra mode requires a Codex CLI session with access to `gpt-6.3-astra`. It uses head RGB and calibration for visual landmarks. Local mode uses the overhead camera and deterministic examples through the same primitive interpreter. It makes no model calls.
+
+The [current simulation](../demo/primitives/coffee.json) used 24 planning decisions and five head-camera localization calls. It finished with 99.95 mL in the mug. The simulator uses accelerated heating, simplified flow and a fixed pelvis. Its spill measurement concerns the modeled flow and does not measure sloshing during transport.
+
+### Earlier checkpoint and video reference
 
 The reference run finished in 63.01 simulated seconds with 98.24 mL in the mug and 0 mL of modeled spill. The [report](../demo/workflow/report.json) and [nine decisions](../demo/workflow/decisions.json) come from the Astra run. The [video](../demo/workflow/head.mp4) comes from an offline repeat with byte-identical checkpoint files at all nine boundaries. The report's `error_mm` measures distance from the filter axis, which increases when the mug is served. The final check uses the serving target, by default `[0.315, -0.335]` meters with X forward and Y left. Override it with `--serve-xy X Y` in simulation.

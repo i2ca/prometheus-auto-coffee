@@ -4,8 +4,13 @@
 # Profile paths are relative to the caller. Other paths start at the repository root.
 
 real_robot: false      # --real_robot true selects Prometheus for the whole run. Default is MuJoCo.
+simulator: mujoco      # Registered full-scene simulator. Currently mujoco. Unavailable backends fail closed.
 execute: false         # Enable supervised controls where implemented. Preview by default.
-policy: astra          # astra asks GPT-6.3 about each simulated task. local runs offline.
+policy: astra          # astra plans motion batches from head RGB and feedback. local replays offline.
+list-primitives: false # Print the selected device's primitive vocabulary as JSON and exit offline.
+primitives: null       # Optional allowlist, e.g. [pose, shift, hand, hold]. Null uses device capabilities.
+examples: true         # Show numeric demonstrations to Astra in the full scene. Use --no-examples to omit them.
+max-decisions: 8       # Full scene decision budget per goal (2–32), including the final assessment.
 video: false           # Record the head camera as head.mp4 in this run's directory.
 open-browser: true     # Open the web console. --headless runs an enabled simulation in the terminal.
 port: 0                # Local console TCP port. Zero selects a free port.

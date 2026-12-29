@@ -11,6 +11,11 @@ Usage: ./prometheus [--config FILE] [command] [options]
   --config FILE             Select a profile instead of the repository config.yaml
   --show-config             Print resolved settings without opening devices
   --list-stages             Preview the nine tasks and device capabilities offline
+  --simulator NAME          Select a registered full-scene simulator (currently mujoco)
+  --list-primitives         Print the device motion vocabulary as JSON, offline
+  --primitives NAME,NAME    Restrict the vocabulary, e.g. pose,hand,shift,hold
+  --no-examples             Ask Astra for full-scene plans without demonstrations
+  --max-decisions N         Bound full-scene planning rounds per goal (default 8)
   --real_robot true         Use physical I/O throughout (default false, MuJoCo)
   --only-task ID            Select a single numbered or named task
   --start-at ID             Start at the first enabled task at or after ID
@@ -44,7 +49,7 @@ esac
 python="$root/.venv/bin/python"
 if [ ! -x "$python" ]; then
     case "${1:-}" in
-      --list-stages|stages) python=python3 ;;
+      --list-primitives|--list-stages|stages) python=python3 ;;
       *) echo 'Missing .venv. Follow the installation steps in README.md.' >&2; exit 1 ;;
     esac
 fi
