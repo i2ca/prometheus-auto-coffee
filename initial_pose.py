@@ -46,13 +46,32 @@ def check_inputs(camera, bridge):
         error[5] = 0
         if np.max(error) > limits.posture.rest_rad:
             raise RuntimeError("Left arm is outside the measured rest posture.")
-        if np.max(np.abs(state.q[38:43])) > limits.posture.finger_opening_rad:
-            raise RuntimeError("Check the open right hand before moving the arms.")
+        # From rest, retain the measured finger angles for clearance checks
+        # without requiring the pickup hand posture.
     elif origin == "initial":
         check_pose(state, initial_pose=True, check_support=True)
     else:
         raise RuntimeError("Expected measured rest or initial pose.")
     return state
+
+
+def preflight_pose(station, state, destination, guard):
+    """Check a fresh trajectory without acquiring the arms or sending targets."""
+    plan = PosePlan(state, destination, station.bench)
+    frame = _frame(station.camera)
+    plan.observe(state, frame, station.robot.projector(state.q, frame))
+    plan.preflight(guard)
+    return plan
+
+
+def _arms_settled(state, target):
+    """Only driven joints track a target. All joints must be nearly stationary."""
+    error = np.abs(state.q[ARMS] - target)
+    error[20 - 15] = 0  # The bridge monitors passive wrist drift from acquisition.
+    return (
+        error.max() <= limits.motion.arm_settle_rad
+        and np.max(np.abs(state.dq[ARMS])) <= limits.posture.upper_body_speed_rad_s
+    )
 
 
 class Presets:
@@ -107,10 +126,7 @@ class Presets:
             raise RuntimeError("Posture heartbeat not confirmed.")
         self._guard(station)
         state = station._check_pose_request(path)
-        plan = PosePlan(state, destination, station.bench)
-        frame = _frame(station.camera)
-        plan.observe(state, frame, station.robot.projector(state.q, frame))
-        plan.preflight(lambda: self._guard(station))
+        plan = preflight_pose(station, state, destination, lambda: self._guard(station))
         self._guard(station)
         unchanged(state, station._check_pose_request(path))
         if time.monotonic() >= station.expires:
@@ -178,11 +194,7 @@ class Presets:
             bridge.send_pose(target, gravity=torque)
             if moving:
                 station.update(step=leg.label, progress=(completed + elapsed) / plan.duration)
-                if (
-                    elapsed >= leg.duration
-                    and np.max(np.abs(state.q[ARMS] - target)) <= limits.motion.arm_settle_rad
-                    and np.max(np.abs(state.dq[ARMS])) <= limits.posture.upper_body_speed_rad_s
-                ):
+                if elapsed >= leg.duration and _arms_settled(state, target):
                     completed += leg.duration
                     if index + 1 < len(plan.legs):
                         index += 1

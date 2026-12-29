@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export BROWSER=firefox
 root=$(cd -- "$(dirname -- "$0")" && pwd)
 export MUJOCO_GL="${MUJOCO_GL:-egl}"
 export OPENBLAS_NUM_THREADS=1
@@ -15,7 +16,7 @@ Usage: ./prometheus [--config FILE] [command] [options]
   --list-primitives         Print the device motion vocabulary as JSON, offline
   --primitives NAME,NAME    Restrict the vocabulary, e.g. pose,hand,shift,hold
   --guide / --review        Ask Astra to check approach / review evidence during the hold
-  --level-table             Require depth, IMU and an independent table measurement
+  --level-table             Legacy flag. Depth and IMU always determine table height
   --enable-poses            Enable rest ↔ initial arm moves and holds without a lift
   --real_robot true         Use physical I/O throughout (default false, MuJoCo)
   --only-task ID            Select a single numbered or named task
@@ -36,8 +37,14 @@ Usage: ./prometheus [--config FILE] [command] [options]
   test                      Run the offline tests
 
 Both simulators start at rest. Keep the console open during arm movement and hold.
-With --execute, select Move to initial pose, then Init tasks once.
-The instrumented bench supports all nine tasks. The Jetson bridge supports the lift only.
+With --execute, move to the initial pose and select Init tasks once when enabled.
+D435i depth and IMU measurements determine table height automatically. The controller
+rechecks the estimate before task motion. No height entry or confirmation is needed.
+With the robot and camera alone, task 1 ends in an active hold. Left hand feedback
+alone cannot authorize further motion. Tasks 2–9 require commissioned bilateral
+control with a fixed left hand and fresh bench readings. See docs/bench-io.md.
+Task 4 waits at least 270 s and task 7 at least 8 s by default (limits.process).
+The controller also checks heater cutoff, support, grip, flow and spills.
 Keep supervising the final hold until Stop or Escape.
 
 Examples:

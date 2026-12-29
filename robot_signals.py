@@ -15,6 +15,17 @@ HAND_KP = 0.5
 HAND_KD = 0.1
 THERMAL_POLL_S = 0.25
 
+_IMU_AXES = ("IMU roll", "IMU pitch", "IMU yaw")
+_WAIST_JOINTS = ("waist yaw (SDK 12)", "waist roll (SDK 13)", "waist pitch (SDK 14)")
+_DEX3_JOINTS = ("thumb_0", "thumb_1", "thumb_2", "middle_0", "middle_1", "index_0", "index_1")
+_LEG_JOINTS = tuple(
+    f"{side} {joint} (SDK {offset + index})"
+    for side, offset in (("left", 0), ("right", 6))
+    for index, joint in enumerate(
+        ("hip pitch", "hip roll", "hip yaw", "knee", "ankle pitch", "ankle roll")
+    )
+)
+
 
 def hand_bounds(*, handle=False):
     """Use the same Dex3 closing range for planning and both command adapters."""
@@ -160,20 +171,54 @@ def check_control(state, start, arm, elapsed, panic_connected):
         raise RuntimeError("Left arm moved during pickup")
 
 
+def check_base_limits(state, start, *, positioning):
+    """Report every exceeded limit from the same sample that triggered the stop."""
+    violations = []
+
+    def check(key, limit, labels, initial, measured, *, drift):
+        values = np.abs(measured - initial) if drift else np.abs(measured)
+        if values.max() <= limit:
+            return
+        for i in np.flatnonzero(values > limit):
+            violations.append(
+                f"  limits.{key} | {labels[i]} | {'drift' if drift else 'absolute'} "
+                f"{values[i]:.6f} rad > {limit} rad\n"
+                f"    start {initial[i]:+.6f} rad | measured {measured[i]:+.6f} rad | "
+                f"excess {values[i] - limit:.6g} rad"
+            )
+
+    waist_start, waist = start.q[12:15], state.q[12:15]
+    if positioning:
+        check("posture.base_tilt_rad", limits.posture.base_tilt_rad, _IMU_AXES,
+              start.rpy[:2], state.rpy[:2], drift=False)
+        check("posture.waist_rad", limits.posture.waist_rad, _WAIST_JOINTS,
+              waist_start, waist, drift=False)
+    motion = limits.motion
+    check("motion.waist_drift_rad", motion.waist_drift_rad, _WAIST_JOINTS,
+          waist_start, waist, drift=True)
+    check("motion.imu_drift_rad", motion.imu_drift_rad, _IMU_AXES,
+          start.rpy, state.rpy, drift=True)
+    check("motion.leg_drift_rad", motion.leg_drift_rad, _LEG_JOINTS,
+          start.q[:12], state.q[:12], drift=True)
+    if violations:
+        reason = (
+            "Base or waist outside posture limits" if positioning else "Base or waist moved during pickup"
+        )
+        raise RuntimeError(reason + ".\n" + "\n".join(violations))
+
+
 def check_pose_control(state, start, arms, elapsed, panic_connected):
     """Apply the same tracking envelope to both sides during posture moves and holds."""
     _check_servo(state, start, elapsed, panic_connected)
+    check_base_limits(state, start, positioning=True)
     motion = limits.motion
-    if (
-        np.max(np.abs(state.rpy[:2])) > limits.posture.base_tilt_rad
-        or np.max(np.abs(state.q[12:15])) > limits.posture.waist_rad
-        or np.max(np.abs(state.q[12:15] - start.q[12:15])) > motion.waist_drift_rad
-        or np.max(np.abs(state.rpy - start.rpy)) > motion.imu_drift_rad
-        or np.max(np.abs(state.q[:12] - start.q[:12])) > motion.leg_drift_rad
-    ):
-        raise RuntimeError("Base or waist outside posture limits")
-    if abs(state.q[20] - start.q[20]) > motion.left_arm_drift_rad:
-        raise RuntimeError("Passive left wrist moved during posture control")
+    drift = abs(state.q[20] - start.q[20])
+    if drift > motion.left_arm_drift_rad:
+        raise RuntimeError(
+            f"Passive left wrist moved during posture control (SDK joint 20). "
+            f"Start {start.q[20]:.5f} rad, measured {state.q[20]:.5f} rad, "
+            f"drift {drift:.5f} rad exceeds {motion.left_arm_drift_rad:g} rad."
+        )
     targets = finite_array(arms, (14,))
     tracking = limits.bridge.right_arm_tracking_rad
     for side, measured, target in (
@@ -214,14 +259,31 @@ def bounded_targets(arm, hand, previous_arm, previous_hand, measured_hand, dt, *
     if np.any((hand < hand_min) | (hand > hand_max)):
         grip = "handle" if handle else "mug"
         raise RuntimeError(f"Dex3 target outside {grip} grip limits")
-    dt = min(dt, motor.max_step_s)
-    arm_step = motor.arm_speed_rad_s * dt
-    hand_step = motor.hand_speed_rad_s * dt
+    credited_dt = min(dt, motor.max_step_s)
+    arm_step = motor.arm_speed_rad_s * credited_dt
+    hand_step = motor.hand_speed_rad_s * credited_dt
     arm = previous_arm + np.clip(arm - previous_arm, -arm_step, arm_step)
     lo = np.maximum(previous_hand - hand_step, measured_hand - motor.hand_tracking_rad)
     hi = np.minimum(previous_hand + hand_step, measured_hand + motor.hand_tracking_rad)
     if np.any(lo > hi):
-        raise RuntimeError("Dex3 moved outside the target envelope")
+        # A blocked finger can be far from the requested grip. The conflict is
+        # between the last bounded command's slew range and the encoder range.
+        lines = [
+            "Dex3 moved outside the target envelope. No command satisfies both limits.",
+            f"  limits.motor.hand_tracking_rad = {motor.hand_tracking_rad:g} rad | "
+            f"limits.motor.hand_speed_rad_s = {motor.hand_speed_rad_s:g} rad/s",
+            f"  dt {dt:.6g} s | limits.motor.max_step_s = {motor.max_step_s:g} s | "
+            f"credited {credited_dt:.6g} s | available slew {hand_step:.6g} rad",
+        ]
+        for i in np.flatnonzero(lo > hi):
+            error = abs(previous_hand[i] - measured_hand[i])
+            lines.append(
+                f"  right_hand_{_DEX3_JOINTS[i]}_joint (hand[{i}], model q[{36 + i}])\n"
+                f"    last bounded {previous_hand[i]:+.6f} rad | requested {hand[i]:+.6f} rad | "
+                f"measured {measured_hand[i]:+.6f} rad\n"
+                f"    tracking error {error:.6g} rad | deficit {lo[i] - hi[i]:.6g} rad"
+            )
+        raise RuntimeError("\n".join(lines))
     return arm, np.clip(hand, lo, hi)
 
 

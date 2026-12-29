@@ -6,7 +6,7 @@ One [state machine](../task_machine.py) runs the selected tasks on MuJoCo, [Isaa
 
 ## First run
 
-Run the following from the repository root. The first two commands inspect the resolved settings without opening a device. The last starts the simulator selected in the repository’s [config.yaml](../config.yaml) and overrides its `execute: false` setting. The checked-in profile uses Isaac Sim with preboiled water and skips tasks 3 and 4. Use `--simulator mujoco` if Isaac Sim is unavailable. See [handle switch operation](#operate-the-handle-switch-in-simulation) to enable heating.
+Run the following from the repository root. The first two commands inspect the resolved settings without opening a device. The last starts the simulator selected in the repository’s [config.yaml](../config.yaml) and overrides its `execute: false` setting. The repository profile uses preboiled water and skips tasks 3 and 4. Use `--simulator mujoco` to select MuJoCo explicitly. See [handle switch operation](#operate-the-handle-switch-in-simulation) to enable heating.
 
 ```bash
 ./prometheus --execute --show-config
@@ -16,8 +16,10 @@ Run the following from the repository root. The first two commands inspect the r
 
 1. Check **SIM**, the live camera, joint feedback, empty hands and workspace. The console opens without moving the robot or contacting Astra. With `--headless`, open the full private **Operator console** URL manually.
 2. Both simulators start at rest. Select **Move to initial pose** and wait for the measured posture. Before starting, **Return to rest pose** reverses the movement. See [arm positioning](shared-pickup.md#arm-positioning).
-3. If you selected `--level-table`, enter the independently measured tabletop height relative to the pelvis in millimeters. Select **Init tasks** once. This shares observations with Astra and authorizes the enabled tasks in sequence. Motion can start as soon as the automatic checks pass.
+3. Wait for the automatic tabletop measurement at the initial posture. Select **Init tasks** once when enabled. This shares observations with Astra and authorizes the enabled tasks in sequence. Motion can start as soon as the automatic checks pass.
 4. Keep the original console tab open. Watch the task rows, **Thinking** timer and sensor feedback. The sequence needs no separate confirmation after the lift or at later task boundaries. Even after the final task, keep supervising until you select **Stop robot** or press Escape in the focused console and verify the stop.
+
+The controller estimates the tabletop locally from D435i depth and the IMU without calling Astra. It rechecks the estimate before task motion, including when starting at a later task. The console requires no height entry or confirmation. On hardware, [verify the bench independently](real-robot.md#diagnose-grasp-height-without-motion) before selecting **Init tasks**. The legacy `--level-table` option is accepted for compatibility. A profile with `level-table: false` cannot disable estimation or the automatic checks.
 
 For a lift-only session, use `./prometheus --only-task 1 --execute --video`. To test arm positioning and preview task 1 without executing it, use `./prometheus --only-task 1 --enable-poses`. In read-only mode, **Init tasks** can request a task 1 preview from a measured initial posture. A preview moves no joints and records no task completion.
 
@@ -35,7 +37,7 @@ The console skips unavailable views. While waiting for a requested view it can s
 
 ## Right-handed layout
 
-After the initial pose, only the right arm and hand manipulate objects. The controller holds the left side at its initial targets. Task 4 waits for the automatic cutoff. Both arms still participate in the separate positioning moves.
+After the initial pose, only the right arm and hand manipulate objects. The controller holds the left side at its initial targets. Both arms still participate in the separate positioning moves.
 
 The [layout shared by both simulators](../sim_fixture.py) uses meters relative to the pelvis. X points forward and positive Y points to the robot’s left. The observer facing the robot sees the sides reversed.
 
@@ -56,10 +58,10 @@ The order is fixed. Task 1 requires the ready posture, empty open hands and an u
 | 1 | `pick_up_mug` | Empty mug held upright above the table in the right hand. |
 | 2 | `place_mug_under_filter` | Mug [visually centered on the stand](head-vision.md#task-2-placement-target), released and right hand clear. |
 | 3 | `turn_on_kettle` | Heating started on the base and hand clear of the switch. |
-| 4 | `wait_for_boil` | Boiling confirmed, heater off and kettle upright on its base. |
-| 5 | `pick_up_kettle` | Hot kettle lifted upright by its handle and mug still under the filter. |
+| 4 | `wait_for_boil` | Minimum heating wait completed, automatic cutoff confirmed and kettle upright on its base. |
+| 5 | `pick_up_kettle` | Kettle lifted upright by its handle after automatic cutoff and mug still under the filter. |
 | 6 | `pour_water` | Coffee in the mug, flow stopped and kettle held upright. |
-| 7 | `return_kettle` | Kettle on its original base, hand withdrawn and coffee drained into the mug. |
+| 7 | `return_kettle` | Kettle on its original base, hand withdrawn, minimum drainage wait completed and drainage confirmed. |
 | 8 | `pick_up_coffee` | Filled mug clear of the filter, upright in the right hand. |
 | 9 | `serve_coffee` | Filled mug upright at the serving position, released and hand withdrawn. |
 
@@ -69,13 +71,28 @@ The console displays all nine rows. Expand a task to read its entry condition. A
 
 After the [six-command lift](shared-pickup.md#the-six-command-pickup-profile), the controller checks opposing contact and fresh stationary measurements under active control. When task 2 is enabled and the necessary I/O is available, the sequence continues automatically while maintaining the raised grasp. If review is enabled, Astra must also report a visible lift. The physical adapter always requires this review.
 
-For tasks 2–9 the [planning loop](../task_policy.py) sends Astra the next goal, head image, measurements, examples and previous decisions. The [local controller](../sequence_control.py) checks each proposed batch, including arm and hand limits, before dispatch. It tests the result independently of the model. For example, release requires support, and waiting for the kettle requires evidence of heating. With 700 mL of water at 25 °C, the simulated heater takes about 268 seconds to reach cutoff. The instrumented bench allows a `wait_until` timeout of up to 360 seconds. Keep the console connected throughout.
+For tasks 2–9 the [planning loop](../task_policy.py) sends Astra the next goal, head image, measurements, examples and previous decisions. The [local controller](../sequence_control.py) checks each proposed batch, including arm and hand limits, before dispatch. It tests the result independently of the model. For example, release requires support, and waiting for the kettle requires evidence of heating.
 
-**Active hold** means the servo still sends the last approved targets at 50 Hz. This continues during model calls, between commands, after final completion and if a missing prerequisite blocks progress. On the physical adapter, task 1 can complete and remain held, but the controller cannot advance to bilateral manipulation without the necessary I/O. Never start a second controller or enter the workspace during a hold.
+**Active hold** means the servo still sends the last approved targets at 50 Hz. This continues during model calls, between commands, after final completion and if a missing prerequisite blocks progress. With only the physical robot and head camera, a verified task 1 ends in a supervised hold. Passive left-hand telemetry from v3 grants no motion permission. Further tasks require [commissioned bilateral control and independent bench instruments](bench-io.md). Never start a second controller or enter the workspace during a hold.
 
 Switching to a terminal or resizing the browser leaves control active. If the browser suspends the page or slows its timers, the heartbeat may expire. The controller requests a stop if you close or reload the page, the heartbeat expires, video or telemetry goes stale, or a control fault occurs.
 
 Select **Stop robot** or press Escape with the console focused to end control. Verify the latch. Stopping can release a held object. The controller cannot rearm.
+
+### Heating and drainage
+
+The [sequence controller](../sequence_control.py) measures the elapsed time of each `wait_until` command. The minimum durations come from `limits.process` in the active [profile](../config.yaml).
+
+| Task | Setting | Default | Required evidence |
+| --- | --- | ---: | --- |
+| 4 · Wait for the kettle | `heat_wait_s` | 270 s | Upright, seated kettle, automatic cutoff and heater off. |
+| 7 · Return the kettle | `drain_wait_s` | 8 s | Upright, seated kettle, heater off, drainage confirmed and flow stopped. |
+
+Each wait starts when its command begins. An early sensor signal cannot shorten the minimum time. If a required signal is still missing, the command can wait up to its timeout (at most 360 s). Loss of kettle support or an interrupted heating cycle can block progress sooner. Keep the console connected throughout.
+
+The controller checks mug support and attitude, grip and release, delivered volume, flow and spills separately. Numeric water temperature and scale weight do not determine task completion. The motor temperature, contact and supervision checks stay active.
+
+Skipping a task supplies no wait or measurement. A subsequent task still requires fresh evidence of the preceding result. For example, if heating is skipped, task 5 requires an independently established cutoff with a seated kettle and a supported mug under the filter.
 
 ## Select tasks in YAML or on the command line
 
@@ -98,7 +115,7 @@ tasks:
 - `--only-task 1` or `--only-task pick_up_mug` replaces the task selection. It uses the same controller, permissions and checks as a longer run.
 - Individual switches such as `--pour-water` and `--no-pour-water` override one key. Use these separately from `--only-task`.
 - `--start-at 4` or `--start-at wait_for_boil` filters out earlier tasks. It never enables a disabled task or creates the required starting state.
-- To leave the kettle switch to an operator, use `--no-turn-on-kettle` or the [assisted profile](../config/coffee-assisted.yaml). Inspect it with `./prometheus --config config/coffee-assisted.yaml --list-stages`. Task 4 still checks for a seated, heating kettle. With the default cold scene, skipping the switch will block task 4. The simulator never injects a switch event.
+- To omit the kettle switch task, use `--no-turn-on-kettle` or the [assisted profile](../config/coffee-assisted.yaml). Inspect it with `./prometheus --config config/coffee-assisted.yaml --list-stages`. Task 4 still needs evidence of heating or automatic cutoff with the kettle seated. With the default cold scene, skipping the switch will block task 4. The simulator never injects a switch event.
 
 ### Operate the handle switch in simulation
 
@@ -108,7 +125,7 @@ To run the heating stages from a profile that skips them, keep tasks 1 and 2 ena
 ./prometheus --execute --turn-on-kettle --wait-for-boil --no-preboiled-kettle
 ```
 
-The [task 3 example](../right_switch.py) guides Astra to move the right hand above the upper grip, press the button with the middle fingertip, then lift and withdraw. The simulated heater requires fingertip contact and actual button travel. Task 3 checks that heating started and the button was released. Task 4 waits for automatic cutoff. The [switch geometry](../kettle_switch.py) approximates the scaled model and has not been measured on the physical appliance.
+The [task 3 example](../right_switch.py) guides Astra to move the right hand above the upper grip, press the button with the middle fingertip, then lift and withdraw. The simulated heater requires fingertip contact and actual button travel. Task 3 checks that heating started and the button was released. Task 4 requires the [minimum wait and automatic cutoff](#heating-and-drainage). The [switch geometry](../kettle_switch.py) approximates the scaled model and has not been measured on the physical appliance.
 
 ### Go from mug placement to kettle pickup in simulation
 
@@ -118,7 +135,7 @@ Keep tasks 1, 2 and 5–9 enabled. Set `tasks.turn_on_kettle` and `tasks.wait_fo
 ./prometheus --execute --no-turn-on-kettle --no-wait-for-boil --preboiled-kettle
 ```
 
-At **Init tasks**, the simulator runs the kettle's thermal model to automatic cutoff. The water then cools during motion and planning. Task 5 still requires evidence that the kettle is hot, upright and seated with the heater off. Task 6 requires a verified grasp and lift.
+At **Init tasks**, the simulator runs the kettle's thermal model to automatic cutoff. The water then cools during motion and planning. Task 5 still requires evidence of cutoff, an upright and seated kettle with the heater off, and the supported mug under the filter. Task 6 requires a verified grasp and lift.
 
 The [task 5 example](../right_kettle.py) approaches from the robot's right with straight fingers, even when the hand has just released the mug. Astra gets a new image and contact readings above the handle before descent and another observation after closing the grasp. The switch motion is optional for this approach.
 
@@ -139,9 +156,9 @@ Use `--real_robot true` explicitly on the command line for a physical connection
 | --- | --- |
 | `--no-execute --no-enable-poses` | Read-only observation. Task 1 preview requires a measured initial posture. |
 | `--enable-poses` | Direct arm commands, active holds and a task 1 preview. Requires task 1 without a checkpoint and excludes `--execute`. |
-| `--execute` | Arm positioning followed by the selected sequence, subject to available I/O and measured prerequisites. The current physical adapter supports task 1 only. |
+| `--execute` | Arm positioning followed by the selected sequence, subject to available I/O and measured prerequisites. The current robot and camera installation supports task 1 only. |
 
-A fresh execution can start later on an instrumented adapter only with empty hands at the initial pose and an independently prepared bench that already satisfies the previous task’s result. A later start cannot recreate a held mug or kettle. The cold default scene supports only `pick_up_mug` as a first task. On physical hardware, selecting a later start provides read-only observation. Review the [physical operator guide](real-robot.md) before using the DGX.
+A fresh execution can start later on an instrumented adapter only with empty hands at the initial pose and an independently prepared bench that already satisfies the previous task’s result. A later start cannot recreate a held mug or kettle. The cold default scene supports only `pick_up_mug` as a first task. On the current physical installation without commissioned bench I/O, a later start provides read-only observation. Review the [physical operator guide](real-robot.md) before using the DGX.
 
 ## Resume a simulation
 

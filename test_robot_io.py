@@ -29,6 +29,29 @@ def forbidden(*args, **kwargs):
     pytest.fail("Unexpected access to hardware, private configuration or model")
 
 
+def test_console_accepts_challenge_after_automatic_height_measurement(
+    tmp_path, initial_arm_fixture, monkeypatch
+):
+    from task_machine import TASKS
+    from workflow import Workflow
+
+    monkeypatch.setattr(gpt_cli, "codex", forbidden)
+    monkeypatch.setattr(robot_io, "Bridge", forbidden)
+    args = robot_io.settings(DEFAULTS, execute=True)
+    with robot_io.open_robot(args) as robot:
+        app = Workflow(robot, robot_io.controller_settings(args), tmp_path, TASKS[:1])
+        assert app.snapshot()["init_token"] is None
+        app._refresh_height()
+        state = app.snapshot()
+        assert state["init_token"], state["init_block"]
+        assert "height_range_mm" not in state
+        assert not robot.body.armed and not robot.body.pose_active
+        app.command("/api/init-tasks", state["init_token"])
+        assert app.started.is_set()
+        assert app.initial_table_offset_mm == pytest.approx(58, abs=1)
+        assert not robot.body.armed
+
+
 def test_switch_is_explicit_and_resources_are_exclusive(monkeypatch):
     for arg in ("Bridge", "RealCamera"):
         monkeypatch.setattr(robot_io, arg, forbidden)
@@ -144,7 +167,7 @@ def policy(monkeypatch):
     return replies
 
 
-def make_station(tmp_path, backend, observations):
+def make_station(tmp_path, backend, observations, *, bench=BENCH):
     frames, state = observations
     sequence = iter(range(100))
 
@@ -163,7 +186,7 @@ def make_station(tmp_path, backend, observations):
     )
     opts = DEFAULTS | {"real_robot": backend == "real", "list-stages": True}
     args = robot_io.settings(opts, execute=False)
-    args.bench = BENCH
+    args.bench = bench
     if backend == "sim":
         adapter = robot_io.MuJoCoIO(camera, body, args)
     else:
@@ -181,8 +204,9 @@ def test_identical_observations_drive_identical_policy_and_plan(
     camera_file.write_text(json.dumps(sim_camera.CALIBRATION))
     monkeypatch.setattr(real_config, "camera_path", lambda args, sensor: camera_file)
     pickup_reply["commands"][1]["seconds"] = 1.08
-    for name in ("sim", "real"):
-        app = make_station(tmp_path, name, observations)
+    # A different profile height must change neither the policy input nor the plan.
+    for name, bench in (("sim", BENCH), ("real", replace(BENCH, table_z_m=0.0))):
+        app = make_station(tmp_path, name, observations, bench=bench)
         policy.extend([AGAIN, pickup_reply])
         app.command("/api/plan-pickup")
         app.process()
@@ -190,6 +214,8 @@ def test_identical_observations_drive_identical_policy_and_plan(
         assert snapshot["backend"] == name and snapshot["observation_count"] == 2
         assert snapshot["phase"] == "preview", snapshot["message"]
         assert app.plan and app.plan.shadow and not snapshot["challenge"]
+        assert app.plan.bench.table_z_m == pytest.approx(BENCH.table_z_m, abs=0.002)
+        assert snapshot["target"]["table_offset_mm"] == pytest.approx(58, abs=2)
         assert snapshot["primitives"] == pickup_reply["commands"]
         assert [c.as_dict() for c in app.plan.primitives] == snapshot["primitives"]
         with pytest.raises(RuntimeError):
@@ -206,6 +232,186 @@ def test_identical_observations_drive_identical_policy_and_plan(
     assert len(data["right_dex3"]["pad_mean_absolute_kpa"]) == 9 and data["observation"] == 2
     plan = json.loads((tmp_path / "sim/capture-02/plan.json").read_text())
     assert plan["primitives"] == pickup_reply["commands"]
+
+
+def test_failed_table_estimate_keeps_only_pixels(tmp_path, observations, policy, monkeypatch):
+    app = make_station(tmp_path, "sim", observations)
+
+    def unavailable(*args):
+        raise ValueError("No dominant tabletop")
+
+    monkeypatch.setattr(real, "estimate_table", unavailable)
+    monkeypatch.setattr(real, "depth_rim", forbidden)
+    monkeypatch.setattr(real.real_policy, "request_pickup", forbidden)
+    app.command("/api/plan-pickup")
+    app.process()
+    assert app.info["phase"] == "preview"
+    assert "No dominant tabletop" in app.info["message"]
+    assert set(app.info["target"]) == {"uv", "confidence"}
+    assert app.plan is None and not app.info["challenge"]
+
+
+def _execution_for_planning(tmp_path, observations):
+    """Synthetic camera and telemetry only. The command port fails the test if used."""
+    frames, state = observations
+    state = replace(state, thermal=replace(state.thermal, expires=time.monotonic() + 60))
+    app = make_station(tmp_path, "sim", (frames, state))
+    app.execute = True
+    return app
+
+
+def test_ambiguous_rim_retries_full_localization_before_motion(
+    tmp_path, observations, policy, pickup_reply, monkeypatch
+):
+    app = _execution_for_planning(tmp_path, observations)
+    original = real.refine
+    images = []
+
+    def ambiguous_once(rgb, *args, **kwargs):
+        images.append(rgb)
+        if len(images) == 1:
+            raise real.AmbiguousRim("Ambiguous rim alignment. Gap 0.015 (minimum 0.04)")
+        return original(rgb, *args, **kwargs)
+
+    monkeypatch.setattr(real, "refine", ambiguous_once)
+    policy.append(pickup_reply)
+    app.plan_pickup()
+    assert not policy and app.info["phase"] == "ready"
+    assert app.info["observation_count"] == app.attempt == 2
+    assert images[0] is not images[1]
+    first, second = (app.directory / f"capture-{i:02d}" for i in (1, 2))
+    issue = json.loads((first / "rim-rejection.json").read_text())
+    assert "Gap 0.015" in issue["error"]
+    assert not (first / "policy-request.json").exists()
+    assert json.loads((second / "observation.json").read_text())["timestamp"] > issue["timestamp"]
+    assert json.loads((second / "policy-request.json").read_text())["observation"] == 2
+    retry = next(e["message"] for e in app.info["events"] if "Retrying" in e["message"])
+    assert "1/3 rejected" in retry and "2/3, limits.vision.max_observations" in retry
+    assert not app.bridge.armed and not app.finished
+
+
+def test_astra_and_local_fit_share_one_budget(tmp_path, observations, policy, monkeypatch):
+    app = _execution_for_planning(tmp_path, observations)
+    original = real.refine
+
+    def weak_on_retry(*args, **kwargs):
+        if app.attempt > 1:
+            raise real.WeakRimEdges("Weak rim edges")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(real, "refine", weak_on_retry)
+    policy.append(AGAIN)
+    with session_limits({"vision": {"max_observations": 2}}):
+        with pytest.raises(RuntimeError, match=r"(?s)Weak rim edges.*observation limit reached \(2/2,"):
+            app.plan_pickup()
+    assert not policy and app.attempt == 2
+    assert not app.plan and not app.info["challenge"] and not app.bridge.armed
+
+
+def test_transient_depth_rejection_gets_a_fresh_frame_before_planning(
+    tmp_path, observations, policy, pickup_reply, monkeypatch
+):
+    app = _execution_for_planning(tmp_path, observations)
+    original = real.depth_rim
+    frames = []
+
+    def weak_wall_once(frame, *args, **kwargs):
+        frames.append(frame)
+        if len(frames) == 1:
+            with session_limits({"depth": {"min_occupied_bins": 19}}):
+                return original(frame, *args, **kwargs)
+        return original(frame, *args, **kwargs)
+
+    monkeypatch.setattr(real, "depth_rim", weak_wall_once)
+    policy.append(pickup_reply)
+    app.plan_pickup()
+    assert app.info["phase"] == "ready" and app.attempt == 2
+    assert frames[0].timestamp < frames[1].timestamp
+    assert frames[0].depth_png != frames[1].depth_png
+    assert not (app.directory / "capture-01/policy-request.json").exists()
+    assert not policy and not app.bridge.armed
+
+
+def test_last_planning_recheck_discards_rejected_path(tmp_path, observations, policy, pickup_reply, monkeypatch):
+    app = _execution_for_planning(tmp_path, observations)
+    original = real.refine
+
+    def reject_plan(*args, **kwargs):
+        if app.plan is not None:
+            raise real.AmbiguousRim("Ambiguous rim alignment")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(real, "refine", reject_plan)
+    policy.append(pickup_reply)
+    with session_limits({"vision": {"max_observations": 1}}):
+        with pytest.raises(RuntimeError, match="observation limit reached"):
+            app.plan_pickup()
+    assert not policy and app.attempt == 1
+    assert app.plan is app.plan_sensor is app.info["primitives"] is None
+    assert not app.info["challenge"] and not app.bridge.armed
+    assert json.loads((app.directory / "capture-01/rim-rejection.json").read_text())["recheck"]
+
+
+@pytest.mark.parametrize("problem", ["rgb", "depth", "stop", "heartbeat", "interlock"])
+def test_retry_requires_fresh_rgbd_and_live_supervision(tmp_path, observations, problem):
+    app = _execution_for_planning(tmp_path, observations)
+    frames, _ = observations
+    app.reference_frame, app._last_fit_frame = frames[:2]
+    stale = app._last_fit_frame
+    sample = replace(frames[2], timestamp=stale.timestamp + 1)
+    if problem == "rgb":
+        sample = replace(sample, timestamp=stale.timestamp)
+    elif problem == "depth":
+        sample = replace(sample, depth_png=stale.depth_png)
+    elif problem == "stop":
+        app.cancelled.set()
+    elif problem == "heartbeat":
+        app.info.update(running=True)
+        app.lease_until = 0
+    elif problem == "interlock":
+        app.bridge.read = lambda: SimpleNamespace(ready=False)
+    app.camera.latest = lambda: sample
+    reason = {"rgb": "head image", "depth": "depth image", "stop": "cancelled",
+              "heartbeat": "heartbeat", "interlock": "interlock"}
+    with session_limits({"station": {"new_image_timeout_s": 0.01, "new_depth_timeout_s": 0.01}}):
+        with pytest.raises(RuntimeError, match=reason[problem]):
+            app._new_pickup_observation()
+    assert not app.plan and not app.bridge.armed
+
+
+@pytest.mark.parametrize("recheck", [False, True])
+def test_wall_rejection_saves_the_failing_frame_before_any_motion(
+    tmp_path, observations, policy, monkeypatch, recheck
+):
+    app = make_station(tmp_path, "sim", observations)
+    monkeypatch.setattr(real.real_policy, "request_pickup", forbidden)
+    original = real.depth_rim
+    calls = 0
+
+    def check(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if recheck and calls == 1:
+            return original(*args, **kwargs)
+        with session_limits({"depth": {"min_occupied_bins": 19}}):
+            return original(*args, **kwargs)
+
+    monkeypatch.setattr(real, "depth_rim", check)
+    app.execute = True
+    with pytest.raises(real.WallFitError if recheck else ValueError, match="limits.depth.min_occupied_bins"):
+        app.locate(plan_pickup=recheck)
+    folder = tmp_path / "sim/capture-01"
+    initial = json.loads((folder / "depth-check.json").read_text())
+    if recheck:
+        assert initial["wall_fit"]["failed_limits"] == [] and "error" not in initial
+        saved = json.loads((folder / "depth-recheck.json").read_text())
+        assert saved["timestamp"] > app.reference_frame.timestamp
+    else:
+        saved = initial
+    assert saved == app.info["depth_check"]
+    assert saved["wall_fit"]["failed_limits"] == ["limits.depth.min_occupied_bins"]
+    assert "limits.depth.min_occupied_bins" in saved["error"]
+    assert not app.plan and not app.info["challenge"] and not app.bridge.armed
 
 
 @pytest.mark.parametrize(
@@ -356,7 +562,7 @@ def test_primitives_follow_the_measured_tilt_and_original_grip(observations, pic
     # grasp height for a 70 mm mug and the 55 mm shift along the table normal.
     offsets_mm = [
         (-110, -111, 157),
-        (-110, -101, 83),
+        (-110, -121, 83),
         (-110, -53, 57),
         (-110, -53, 57),
         (-110, -53, 112),

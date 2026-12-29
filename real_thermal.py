@@ -12,6 +12,13 @@ from robot_limits import limits
 
 MAX_BYTES = 128 * 1024
 
+_ARM = ("shoulder pitch", "shoulder roll", "shoulder yaw", "elbow",
+        "wrist roll", "wrist pitch", "wrist yaw")
+# SDK motors 12–28. The two hands are not part of the body temperature stream.
+_MOTORS = ("waist yaw", "waist roll", "waist pitch",
+           *(f"{side} {joint}" for side in ("left", "right") for joint in _ARM))
+_CHANNELS = ("casing", "winding")
+
 
 @dataclass(frozen=True)
 class Temperatures:
@@ -19,23 +26,60 @@ class Temperatures:
     expires: float
 
     def block(self, averages, now):
-        if now >= self.expires:
-            return "Stale motor temperatures."
         thermal = limits.thermal
+        if now >= self.expires:
+            return (
+                f"Stale motor temperatures. Panel sample expired {now - self.expires:.3f} s ago "
+                f"(limits.thermal.max_age_s = {thermal.max_age_s:g} s)."
+            )
         cutoffs = (thermal.casing_limit_c, thermal.winding_limit_c)
-        for channel, name in enumerate(("casing", "winding")):
-            limit = cutoffs[channel]
-            joint = int(self.pairs[:, channel].argmax())
-            if self.pairs[joint, channel] >= limit:
-                return f"Joint {joint + 12} reached the {name} limit of {limit:g} °C."
+        measured_hot = self.pairs >= cutoffs
         # The bridge reports the mean of the two channels. Attribute any
         # extra heat to either channel when checking against its cutoff.
         delta = 2 * averages - self.pairs.sum(axis=1)
-        if np.any(np.abs(delta) > 2 * thermal.average_error_c) or np.any(
-            self.pairs + delta[:, None] >= cutoffs
-        ):
-            return "Check motor temperatures. The bridge and panel disagree."
-        return ""
+        mismatch = np.abs(delta) > 2 * thermal.average_error_c
+        conservative = self.pairs + delta[:, None]
+        estimated_hot = (conservative >= cutoffs) & ~measured_hot
+        blocked = mismatch | (measured_hot | estimated_hot).any(axis=1)
+        if not blocked.any():
+            return ""
+
+        # Capture the triggering values here. The live panel can refresh before
+        # the operator sees the stop or the final report is written.
+        lines = []
+        if mismatch.any() or estimated_hot.any():
+            lines.append("Check motor temperatures. The bridge and panel disagree.")
+        for i in np.flatnonzero(blocked):
+            casing, winding = self.pairs[i]
+            difference = delta[i] / 2
+            for channel in np.flatnonzero(measured_hot[i]):
+                lines.append(f"Joint {i + 12} reached the {_CHANNELS[channel]} limit of "
+                             f"{cutoffs[channel]:g} °C.")
+            lines.append(
+                f"  SDK joint {i + 12} ({_MOTORS[i]}) | bridge mean {averages[i]:g} °C | "
+                f"panel mean {(casing + winding) / 2:g} °C\n"
+                f"    casing {casing:g} °C | winding {winding:g} °C | "
+                f"bridge minus panel {difference:+g} °C"
+            )
+            if mismatch[i]:
+                limit = thermal.average_error_c
+                lines.append(
+                    f"    limits.thermal.average_error_c | absolute error {abs(difference):g} °C "
+                    f"> {limit:g} °C | excess {abs(difference) - limit:.6g} °C"
+                )
+            for channel, name in enumerate(_CHANNELS):
+                if measured_hot[i, channel]:
+                    source, value = "measured", self.pairs[i, channel]
+                elif estimated_hot[i, channel]:
+                    source, value = "conservative estimate", conservative[i, channel]
+                else:
+                    continue
+                limit = cutoffs[channel]
+                lines.append(
+                    f"    limits.thermal.{name}_limit_c | {source} {value:g} °C "
+                    f">= {limit:g} °C | excess {value - limit:.6g} °C"
+                )
+        return "\n".join(lines)
 
 
 def parse_temperatures(data):

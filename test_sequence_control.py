@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from bench_vision import TableObservation
 import real_motion
 import robot_signals
 import sequence_control
@@ -86,6 +87,7 @@ def test_instrumented_sequence_with_offline_decisions(
         plan = MugPlan(body.read(), (0.26448, -0.05486), BENCH, primitives=commands)
         app = SimpleNamespace(
             bench=BENCH,
+            table=TableObservation(read(), plan.start, 0.058, np.eye(3), np.eye(3)),
             plan=plan,
             bridge=body,
             robot=robot,

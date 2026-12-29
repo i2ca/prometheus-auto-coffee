@@ -10,7 +10,7 @@ WRIST_HEIGHT_MM = 57
 
 
 def limits(diameter_m):
-    """The tested wrist path in table axes, independent of the measured mug location.
+    """The wrist path in table axes, independent of the measured mug location.
 
     Keep the same clearance from the observed wall as skills.reach_cup, the
     station's higher wrist and 0.77 of the Dex3 closing pose. These constraints
@@ -25,7 +25,7 @@ def limits(diameter_m):
     return dict(
         diameter_mm=diameter_m * 1000,
         open_above_mm=[-110, round(y - 58, 9), WRIST_HEIGHT_MM + 100],
-        lower_beside_mm=[-110, round(y - 48, 9), WRIST_HEIGHT_MM + 26],
+        lower_beside_mm=[-110, round(y - cfg.motion.pickup_side_offset_mm, 9), WRIST_HEIGHT_MM + 26],
         seat_mm=[-110, round(y, 9), WRIST_HEIGHT_MM],
         orientation_deg=[0, 0, 0],
         open_rad=[0, 0.7, 0, 0, 0, 0, 0],

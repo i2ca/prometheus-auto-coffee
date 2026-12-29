@@ -7,11 +7,16 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 
 import head_vision
 import sim_body
-from bench_vision import STAND_HEIGHT_M, SWITCH_TO_BASE_M, locate, placement
+from bench_vision import (
+    STAND_HEIGHT_M, SWITCH_TO_BASE_M, TableObservation, locate, observe_table, placement,
+)
+from mug_depth import level_rim
 from real_motion import INITIAL_LEFT, INITIAL_RIGHT, REST_LEFT
+from real_projection import D435iCamera
 from robot_io import MuJoCoIO
 from sim_body import BENCH, DEFAULT_XY, SimBody
 from sim_camera import SimCamera, projector
@@ -42,13 +47,14 @@ def test_metric_origins_from_one_unmodified_head_image(
         return reply
 
     monkeypatch.setattr(head_vision, "request", observe)
-    settings = SimpleNamespace(bench=BENCH, execute=True, enable_poses=False)
+    settings = SimpleNamespace(bench=replace(BENCH, table_z_m=0.01), execute=True, enable_poses=False)
     with SimBody(kettle=kettle, preboiled=preboiled) as body:
         body.connect_bench()
         with SimCamera(body) as camera:
             robot = MuJoCoIO(camera, body, settings)
             measured = {}
-            origins = locate(robot, BENCH, tuple(seeds), tmp_path, Event(), report=measured.update)
+            table = observe_table(robot)
+            origins = locate(robot, table, tuple(seeds), tmp_path, Event(), report=measured.update)
     assert calls == [tuple(seeds)]
     np.testing.assert_allclose(origins["grounds"], [0.365, 0.025, 0], atol=0.001)
     button = [kettle[0] - 0.0415, kettle[1] - 0.07188, 0]
@@ -56,7 +62,8 @@ def test_metric_origins_from_one_unmodified_head_image(
     np.testing.assert_allclose(origins["switch"] + SWITCH_TO_BASE_M, [*kettle, 0], atol=0.001)
     estimates = json.loads((tmp_path / "estimate.json").read_text())
     assert measured == estimates
-    assert estimates["switch"]["plane_z_m"] == pytest.approx(BENCH.table_z_m + 0.235)
+    assert table.offset_m == pytest.approx(BENCH.table_z_m, abs=0.001)
+    assert estimates["switch"]["plane_z_m"] == pytest.approx(table.offset_m + 0.235)
     np.testing.assert_allclose(estimates["switch"]["uv"], switch_uv, atol=1)
     for kind, seed in seeds.items():
         assert estimates[kind]["raw_uv"] == list(seed)
@@ -70,6 +77,25 @@ def test_unused_cancelled_or_unknown_landmarks_do_not_request_images(tmp_path):
     cancelled.set()
     with pytest.raises(InterruptedError):
         locate(None, None, ("switch",), tmp_path, cancelled)
+
+
+def test_landmark_and_pickup_projections_agree_on_a_tilted_table():
+    camera = D435iCamera(
+        np.array([[440., 0, 320], [0, 440, 240], [0, 0, 1]]),
+        np.array([0.04, -0.05, 0.48]),
+        np.array([[0., -0.8, 0.6], [-1., 0., 0.], [0., -0.6, -0.8]]),
+    )
+    basis = Rotation.from_rotvec([0.02, -0.03, 0]).as_matrix()
+    correction = Rotation.from_rotvec([-0.01, 0.022, 0]).as_matrix()
+    up = basis[:, 2]
+    offset, height = 0.032, 0.083
+    table = TableObservation(None, None, offset, basis, correction)
+    surface = dict(up=up, correction=correction, offset_m=offset,
+                   distance_m=offset - up @ camera.position)
+    pixel = [388, 320]
+    rim, _ = level_rim(surface, camera, pixel, height)
+    xy = table.aligned(camera).unproject(pixel, offset + height)
+    np.testing.assert_allclose(basis @ [*xy, offset + height], rim, atol=1e-10)
 
 
 @pytest.mark.parametrize("delta_mm", [(0, 0), (2, -16)])

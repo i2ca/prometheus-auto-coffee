@@ -44,9 +44,15 @@ class Workspace:
     planned_clearance_m: float = 0.012
     measured_clearance_m: float = 0.007
 
+    @property
+    def preflight_clearance_m(self):
+        """Do not approve a target that the feedback monitor would reject."""
+        return max(self.planned_clearance_m, self.measured_clearance_m)
+
 
 @dataclass(frozen=True)
 class Motion:
+    pickup_side_offset_mm: float = 68.0
     pose_seconds: tuple[float, ...] = (0.9, 1.08)
     duration_s: float = 45.0
     arm_speed_rad_s: float = 0.19
@@ -104,8 +110,8 @@ class Station:
     plan_ttl_s: float = 30.0
     preset_dispatch_s: float = 2.0
     heartbeat_lease_s: float = 0.5
-    new_image_timeout_s: float = 0.6
-    new_depth_timeout_s: float = 0.4
+    new_image_timeout_s: float = 1.2
+    new_depth_timeout_s: float = 0.8
     rgb_depth_delta_mm: float = 15.0
     measured_height_mm: tuple[float, ...] = (-200, 200)
     height_agreement_mm: float = 4.0
@@ -113,7 +119,7 @@ class Station:
     height_drift_mm: float = 4.0
     depth_drift_mm: float = 4.0
     rim_drift_mm: float = 4.0
-    observation_timeout_s: float = 0.65
+    observation_timeout_s: float = 1.0
     observation_gap_s: float = 0.1
 
 
@@ -217,12 +223,19 @@ class TableFit:
     min_up_z: float = 0.95
 
 
+@dataclass(frozen=True)
+class ProcessTiming:
+    heat_wait_s: float = 270.0
+    drain_wait_s: float = 8.0
+
+
 @dataclass
 class RobotLimits:
     posture: Posture = Posture()
     capture: Capture = Capture()
     workspace: Workspace = Workspace()
     motion: Motion = Motion()
+    process: ProcessTiming = ProcessTiming()
     contact: Contact = Contact()
     motor: Motor = Motor()
     station: Station = Station()
@@ -324,6 +337,9 @@ def resolve_limits(overrides):
         upper = getattr(result.motor, part + "_max_rad")
         if any(lo > hi for lo, hi in zip(lower, upper, strict=True)):
             raise ValueError(f"limits.motor.{part}_min_rad exceeds the corresponding maximum")
+    for name, seconds in vars(result.process).items():
+        if not 0 < seconds <= 360:
+            raise ValueError(f"limits.process.{name} must be positive and at most 360 seconds")
     for dimension in ("diameter_m", "height_m"):
         low = getattr(result.mug, "min_" + dimension)
         shadow = getattr(result.mug, "shadow_min_" + dimension)

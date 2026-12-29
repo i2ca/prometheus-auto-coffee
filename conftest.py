@@ -33,7 +33,7 @@ def synthetic_plan():
                 seconds=0.9,
                 args=[-110, -111, 157, 0, 0, 0, 0, 0.7, 0, 0, 0, 0, 0],
             ),
-            dict(op="pose", side="right", frame="mug", seconds=0.9, args=[-110, -101, 83, 0, 0, 0]),
+            dict(op="pose", side="right", frame="mug", seconds=0.9, args=[-110, -121, 83, 0, 0, 0]),
             dict(op="pose", side="right", frame="mug", seconds=0.9, args=[-110, -53, 57, 0, 0, 0]),
             dict(
                 op="hand",

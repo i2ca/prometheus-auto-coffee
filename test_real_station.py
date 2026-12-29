@@ -29,8 +29,8 @@ def offline(tmp_path):
     app = real.Station(PrometheusIO(offline_camera(), body, args), args, tmp_path)
     cmd = SimpleNamespace(as_dict=lambda: {"op": "hold"})
     app.plan = SimpleNamespace(shadow=False, primitives=[cmd], height_samples=[])
-    app.info.update(primitives=[cmd.as_dict()])
-    app.level_table = False
+    app.initial_table_offset_mm = 32.0
+    app.info.update(primitives=[cmd.as_dict()], target={"table_offset_mm": 32.0})
     return app
 
 

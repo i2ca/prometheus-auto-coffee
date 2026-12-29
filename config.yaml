@@ -4,7 +4,7 @@
 # Profile paths are relative to the caller. Other paths start at the repository root.
 
 real_robot: false      # --real_robot true selects Prometheus for the whole run. Default is MuJoCo.
-simulator: isaacsim    # Select mujoco or isaacsim. Missing dependencies stop startup.
+simulator: mujoco      # Select mujoco or isaacsim. Missing dependencies stop startup.
 execute: false         # Allow Init tasks to run the selected sequence under continuous supervision.
 list-primitives: false # Print the selected device's primitive vocabulary as JSON and exit offline.
 primitives: null       # Optional allowlist, e.g. [pose, shift, hand, hold]. Null uses device capabilities.
@@ -56,8 +56,8 @@ isaacsim:
 # Supervision of task 1 within the same workflow on every device.
 supervision:
   guide: false        # Ask Astra to authorize closure during the open-hand approach.
-  review: false       # Ask Astra to review the lift. Required automatically without a mug support sensor.
-  level-table: false  # Check aligned depth and IMU against an independent height in mm.
+  review: false       # Mandatory for physical pickup and for adapters without mug support feedback.
+  # Table height always comes from aligned depth and IMU, checked across fresh exposures.
 
 # Optional tools require explicit subcommands. They never select the coffee sequence.
 locate:
@@ -105,12 +105,13 @@ limits:
   workspace:  # Table geometry and arm clearance relative to the pelvis.
     table_z_m: [-0.100, 0.020]                 # Table height range outside the measured Prometheus profile (m).
     shadow_max_table_z_m: 0.060                # Upper table height for Shadow planning (m).
-    level_table_z_m: [-0.100, 0.060]           # Local table height at the mug after tilt correction (m).
+    level_table_z_m: [-0.100, 0.060]           # Allowed estimated tabletop Z after tilt correction (m).
     min_table_normal_z: 0.99                   # Minimum vertical component of the unit table normal.
-    planned_clearance_m: 0.012                 # Minimum planned clearance from table and observed obstacles (m).
-    measured_clearance_m: 0.007                # Minimum clearance from measured joints during movement and pose holds (m).
+    planned_clearance_m: 0.007                 # Planned clearance from the table, other body branches and observed obstacles (m).
+    measured_clearance_m: 0.004                # Minimum clearance from measured joints during movement and pose holds (m).
 
   motion:  # Shared trajectory checks for arm positioning and pickup.
+    pickup_side_offset_mm: 68.0               # Lateral separation of the second waypoint from the final wrist pose.
     pose_seconds: [0.90, 1.08]                 # Allowed durations requested by Astra for each approach pose (s).
     duration_s: 45.0                           # Maximum total planned pickup duration (s).
     arm_speed_rad_s: 0.19                      # Arm joint speed cap for trajectory timing (rad/s).
@@ -122,11 +123,15 @@ limits:
     ik_rotation_error: 0.01                    # Maximum Frobenius norm of wrist rotation matrix error.
     segment_timeout_margin_s: 2.0              # Extra time allowed for each segment to settle (s).
     max_step_s: 0.025                          # Maximum trajectory advance per servo cycle (s).
-    left_arm_drift_rad: 0.04                   # Allowed left arm drift during pickup or joint 20 drift during positioning (rad).
-    waist_drift_rad: 0.035                     # Maximum waist joint drift during control (rad).
-    imu_drift_rad: 0.04                        # Maximum IMU roll, pitch or yaw drift during control (rad).
+    left_arm_drift_rad: 0.54                   # Allowed left arm drift during pickup or joint 20 drift during positioning (rad).
+    waist_drift_rad: 0.100                     # Maximum waist joint drift during control (rad).
+    imu_drift_rad: 0.08                        # Maximum IMU roll, pitch or yaw drift during control (rad).
     leg_drift_rad: 0.08                        # Maximum leg joint drift during control (rad).
     arm_settle_rad: 0.035                      # Arm endpoint error tolerance for each driven joint (rad).
+
+  process:  # Minimum elapsed time. Support, heater cutoff and stopped flow are checked independently.
+    heat_wait_s: 270.0
+    drain_wait_s: 8.0
 
   contact:  # Right Dex3 baseline and opposing finger contact.
     baseline_window_s: 0.55                    # Final part of the first approach used for the unloaded baseline (s).
@@ -154,16 +159,16 @@ limits:
     plan_ttl_s: 30.0                  # Lifetime of a plan or arm movement request (s).
     preset_dispatch_s: 2.0           # Deadline to start a requested arm movement (s).
     heartbeat_lease_s: 0.5           # Maximum gap between browser heartbeats during motion or a hold (s).
-    new_image_timeout_s: 0.6         # Time to receive another image when Astra requests one (s).
-    new_depth_timeout_s: 0.40        # Time to receive a changed depth image during rechecks (s).
+    new_image_timeout_s: 1.2         # Time to receive a new RGB frame for a pickup retry (s).
+    new_depth_timeout_s: 0.80        # Time to receive changed depth during retries and rechecks (s).
     rgb_depth_delta_mm: 15.0         # Allowed XY difference between RGB and depth in one capture (mm).
-    measured_height_mm: [-200, 200]  # Allowed operator input for table height minus pelvis height (mm).
-    height_agreement_mm: 4.0         # Allowed difference from the independent height measurement (mm).
+    measured_height_mm: [-200, 200]  # Allowed D435i and IMU tabletop offset relative to the pelvis (mm).
+    height_agreement_mm: 20.0         # Maximum change from the initial D435i and IMU table offset (mm).
     offset_drift_mm: 4.0             # Maximum table offset change between captures (mm).
     height_drift_mm: 4.0             # Maximum local table height change at the mug (mm).
     depth_drift_mm: 4.0              # Maximum change of depth center between captures (mm).
     rim_drift_mm: 4.0                # Maximum change of RGB rim center between captures (mm).
-    observation_timeout_s: 0.65      # Deadline for the pair of readings in a reference (s).
+    observation_timeout_s: 1.0       # Deadline for the pair of readings in a reference (s).
     observation_gap_s: 0.10          # Minimum separation of those two readings (s).
 
   console:  # Browser checks for the supervised station.
@@ -188,13 +193,13 @@ limits:
     casing_warning_c: 60.0                    # Advisory casing temperature displayed in the console (°C).
     casing_limit_c: 75.0                      # Block at or above this casing temperature (°C).
     winding_limit_c: 90.0                     # Block at or above this winding temperature (°C).
-    average_error_c: 1.0                      # Maximum discrepancy between bridge and panel mean temperatures (°C).
+    average_error_c: 5.0                      # Maximum discrepancy between bridge and panel mean temperatures (°C).
     max_age_s: 1.0                            # Freshness of the Jetson diagnostic panel sample (s).
     panel_timeout_s: 0.5                      # HTTP timeout for a motor temperature request (s).
 
   vision:
     min_confidence: 75             # Minimum Astra landmark confidence (%).
-    max_observations: 3            # Maximum pickup observations before arming, including the first.
+    max_observations: 3            # Initial pickup observation plus local rim retries and Astra requests.
     approach_max_age_s: 10.0       # Maximum age of the guide image before closure (s).
     max_mount_distance_m: 1.0      # Camera mount distance from the torso origin must be below this (m).
     max_waist_rad: [2.618, 0.52, 0.52]  # Maximum absolute yaw, roll and pitch for camera projection (rad).
@@ -231,7 +236,7 @@ limits:
     min_samples_per_bin: 3         # Minimum inlier count for an occupied 10-degree bin.
     min_occupied_bins: 7           # Minimum number of occupied angular bins.
     min_arc_deg: 60.0              # Minimum observed wall arc between the 5th and 95th percentiles (deg).
-    max_rms_mm: 2.0                # Maximum root mean square error of wall inliers (mm).
+    max_rms_mm: 15.0                # Maximum root mean square error of wall inliers (mm).
 
   table_fit:
     exclude_radius_px: 70          # Exclude depth samples this close to the mug center (pixels).

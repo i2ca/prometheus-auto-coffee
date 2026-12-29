@@ -1,14 +1,19 @@
 """Locate starting landmarks and measure mug placement in the head image."""
 
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 import head_vision
 from gpt_cli import dump
 from kettle_switch import BUTTON_OFFSET_M
+from mug_depth import estimate_support_plane
 from real_motion import check_pose, unchanged
+from real_projection import D435iCamera
 from rim_fit import refine
+from robot_signals import Frame, State
 
 # Dimensions of the support below the calibrated filter rim. Both circles
 # share an axis. Only the camera supplies the location of that axis.
@@ -25,7 +30,40 @@ SWITCH_TO_BASE_M = -np.array([*BUTTON_OFFSET_M, 0.0])
 _EDGE_LUT = np.rint(255 * np.sqrt(np.arange(256) / 255)).astype(np.uint8)
 
 
-def locate(robot, bench, kinds, directory, cancelled, *, report=None) -> dict[str, np.ndarray]:
+@dataclass(frozen=True)
+class TableObservation:
+    """One initial exposure and its gravity-aligned table coordinates."""
+
+    frame: Frame
+    state: State
+    offset_m: float
+    basis: np.ndarray
+    correction: np.ndarray
+
+    def aligned(self, camera: D435iCamera):
+        # Correct camera rays about the optical center before changing axes.
+        return replace(
+            camera,
+            position=self.basis.T @ camera.position,
+            rotation=self.basis.T @ self.correction @ camera.rotation,
+        )
+
+
+def observe_table(robot):
+    observation = robot.observe()
+    frame, state = observation.frame, observation.state
+    issues = robot.planning_issues(frame, state is not None)
+    if issues:
+        raise RuntimeError(". ".join(issues))
+    if state is None or not state.ready:
+        raise RuntimeError("Bench localization requires live, ready robot telemetry")
+    check_pose(state, initial_pose=True, check_support=True)
+    surface = estimate_support_plane(frame, robot.projector(state.q, frame), state.rpy)
+    basis = Rotation.align_vectors([surface["up"]], [[0., 0., 1.]])[0].as_matrix()
+    return TableObservation(frame, state, surface["offset_m"], basis, np.asarray(surface["correction"]))
+
+
+def locate(robot, table, kinds, directory, cancelled, *, report=None) -> dict[str, np.ndarray]:
     """Return requested landmark origins in table axes, in meters, with Z = 0.
 
     Use the measured table height and calibrated feature dimensions in
@@ -38,15 +76,8 @@ def locate(robot, bench, kinds, directory, cancelled, *, report=None) -> dict[st
         raise ValueError("Expected distinct bench landmarks")
     if cancelled.is_set():
         raise InterruptedError("Bench localization cancelled")
-    observation = robot.observe()
-    frame, state = observation.frame, observation.state
-    issues = robot.planning_issues(frame, state is not None)
-    if issues:
-        raise RuntimeError(". ".join(issues))
-    if state is None or not state.ready:
-        raise RuntimeError("Bench localization requires live, ready robot telemetry")
-    check_pose(state, initial_pose=True, check_support=True)
-    camera = robot.projector(state.q, frame)
+    frame, state = table.frame, table.state
+    camera = table.aligned(robot.projector(state.q, frame))
     folder = Path(directory)
     folder.mkdir(parents=True, exist_ok=True)
     dump(
@@ -55,7 +86,8 @@ def locate(robot, bench, kinds, directory, cancelled, *, report=None) -> dict[st
             timestamp=frame.timestamp,
             sensor=frame.sensor,
             waist_rad=state.q[12:15].tolist(),
-            table_z_m=bench.table_z_m,
+            table_z_m=table.offset_m,
+            table_normal=table.basis[:, 2].tolist(),
         ),
     )
     reply = head_vision.request(frame.rgb, kinds, folder, cancelled=cancelled)
@@ -65,7 +97,7 @@ def locate(robot, bench, kinds, directory, cancelled, *, report=None) -> dict[st
         if cancelled.is_set():
             raise InterruptedError("Bench localization cancelled")
         estimates[kind] = head_vision.measure(
-            edges, kind, reply, camera, bench.table_z_m, switch_mount="handle_top"
+            edges, kind, reply, camera, table.offset_m, switch_mount="handle_top"
         )
     current = robot.body.read()
     if cancelled.is_set() or not current.ready:

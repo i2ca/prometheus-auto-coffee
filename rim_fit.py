@@ -65,32 +65,62 @@ def refine(frame, seed_xy, radius, project, *, shadow=False, rgbd=False, diagnos
     support = float(np.mean(edge > vision.edge_threshold))
     # RGB-D uses the same RGB candidate search as preview. The physical
     # station additionally requires an independent, repeated metric depth fit.
-    required = vision.shadow_min_support if shadow or rgbd else vision.min_support
-    required_score = vision.shadow_min_score if shadow or rgbd else vision.min_score
-    if support < required or score < required_score:
-        raise WeakRimEdges(
-            f"Weak rim edges. Visible edge {support:.0%} (minimum {required:.0%}). "
-            f"Fit score {score:.3f} (minimum {required_score:.2f})"
+    prefix = "shadow_" if shadow or rgbd else ""
+    required = getattr(vision, prefix + "min_support")
+    required_score = getattr(vision, prefix + "min_score")
+    required_gap = getattr(vision, prefix + "min_score_gap")
+    key = "limits.vision." + prefix
+    evidence = (
+        f"  Visible edge {support:.2%} | {key}min_support = {required:.2%}.\n"
+        f"  Fit score {score:.6g} | {key}min_score = {required_score:g}."
+    )
+    if diagnostics is not None:
+        diagnostics.update(
+            score=float(score), support=support, min_support=required, min_score=required_score,
+            shadow=shadow, rgbd=rgbd, edge_threshold=vision.edge_threshold, failed_limits=[],
         )
-    if np.linalg.norm(xy - seed) > vision.max_seed_delta_m:
-        raise ValueError("Rim too far from the visual estimate")
+    if support < required or score < required_score:
+        failures = {}
+        if support < required:
+            failures[key + "min_support"] = f"short by {100 * (required - support):.3g} percentage points"
+        if score < required_score:
+            failures[key + "min_score"] = f"short by {required_score - score:.6g}"
+        if diagnostics is not None:
+            diagnostics["failed_limits"] = list(failures)
+        details = "\n".join(f"  Failed {name} | {detail}." for name, detail in failures.items())
+        raise WeakRimEdges(f"Weak rim edges.\n{details}\n{evidence}")
+    seed_distance = np.linalg.norm(xy - seed)
+    if seed_distance > vision.max_seed_delta_m:
+        raise ValueError(
+            f"Rim too far from the visual estimate. Displacement {1000 * seed_distance:.3f} mm "
+            f"> {1000 * vision.max_seed_delta_m:g} mm (limits.vision.max_seed_delta_m)."
+        )
     uv = np.asarray(project(xy + radial * (radius + 0.00072)))
     if not ((uv >= 0) & (uv <= np.array(frame.shape[1::-1]) - 1)).all():
         raise ValueError("Rim extends outside the image")
     # Reject repeated patterns and clutter when a distant center fits almost as well.
-    others = scores[np.linalg.norm(candidates - xy, axis=1) > vision.rival_distance_m]
+    distances = np.linalg.norm(candidates - xy, axis=1)
+    others = np.flatnonzero(distances > vision.rival_distance_m)
     if not others.size:
-        raise ValueError("No RGB center to compare. Check vision.rival_distance_m.")
-    rival = others.max()
-    required_gap = vision.shadow_min_score_gap if shadow or rgbd else vision.min_score_gap
+        raise ValueError("No RGB center to compare. Check limits.vision.rival_distance_m.")
+    index = others[scores[others].argmax()]
+    rival = scores[index]
+    gap = score - rival
     if diagnostics is not None:
-        diagnostics.update(score=float(score), support=support, gap=float(score - rival),
-                           min_gap=required_gap, min_score=required_score, shadow=shadow)
-    if score - rival < required_gap:
+        diagnostics.update(
+            gap=float(gap), min_gap=required_gap, rival_score=float(rival),
+            rival_distance_m=float(distances[index]), min_rival_distance_m=vision.rival_distance_m,
+        )
+    if gap < required_gap:
+        if diagnostics is not None:
+            diagnostics["failed_limits"] = [key + "min_score_gap"]
         raise AmbiguousRim(
-            f"Ambiguous rim alignment. Visible edge {support:.0%}. "
-            f"Fit score {score:.3f} (minimum {required_score:.2f}). "
-            f"Another center over {1000 * vision.rival_distance_m:g} mm away scores {rival:.3f}. "
-            f"Gap {score - rival:.3f} (minimum {required_gap:.2f})"
+            f"Ambiguous rim alignment.\n"
+            f"  Failed {key}min_score_gap | gap {gap:.6g} < {required_gap:g} "
+            f"| short by {required_gap - gap:.6g}.\n"
+            f"  Alternative score {rival:.6g} at {1000 * distances[index]:.3f} mm from the best center "
+            f"(limits.vision.rival_distance_m = {vision.rival_distance_m:g} m, "
+            f"over {1000 * vision.rival_distance_m:g} mm).\n"
+            f"{evidence}"
         )
     return xy, support

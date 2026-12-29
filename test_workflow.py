@@ -14,11 +14,13 @@ import gpt_cli
 import launcher
 import real
 import robot_io
+import sequence_control
 import task_policy
 import workflow
 from cli_config import DEFAULTS
 from coffee_capabilities import COFFEE
-from real_motion import INITIAL_LEFT, INITIAL_RIGHT, REST_RIGHT
+from real_motion import INITIAL_LEFT, INITIAL_RIGHT, REST_RIGHT, BenchSetup
+from robot_limits import session_limits
 from task_machine import TASKS, Blocked
 
 
@@ -33,6 +35,10 @@ def isolated(monkeypatch):
     monkeypatch.setattr(workflow, "Console", forbidden)
     monkeypatch.setattr(gpt_cli, "resolve_codex", forbidden)
     monkeypatch.setattr(gpt_cli, "codex", forbidden)
+    monkeypatch.setattr(
+        bench_vision, "observe_table",
+        lambda robot: SimpleNamespace(offset_m=0.058, basis=np.eye(3), aligned=lambda camera: camera),
+    )
 
 
 @pytest.mark.parametrize(
@@ -84,7 +90,7 @@ def make_app(observation_robot, tmp_path, *, execute, tasks=TASKS[:2], instrumen
         measure(fixture, robot.bench_port, 0)
     args = robot_io.ControllerSettings(
         backend=fixture.backend,
-        bench=SimpleNamespace(contact_kpa=1.922, table_z_m=0.058),
+        bench=BenchSetup(table_z_m=0.012, mug_height_m=0.083, mug_diameter_m=0.070, contact_kpa=1.922),
         execute=execute,
         guide=False,
         review=False,
@@ -106,7 +112,6 @@ def measure(fixture, port, stage):
             mug_upright=True,
             service_supported=stage == 9,
             filter_supported=2 <= stage <= 7,
-            scale_g=220 if 2 <= stage <= 7 else 0,
             seated=stage not in (5, 6),
             kettle_upright=True,
             handle_load=stage in (5, 6),
@@ -117,15 +122,16 @@ def measure(fixture, port, stage):
             heating=stage == 3,
             switch_mm=0,
             boiled=stage >= 4,
-            temperature_c=99 if stage >= 4 else 25,
             drained=stage >= 7,
         )
 
 
 def init_tasks(app):
+    app._refresh_height()
     state = app.snapshot()
     assert not state["init_block"] and state["init_token"]
     token = state["init_token"]
+    assert "height_range_mm" not in state
     app.command("/api/init-tasks", token)
     assert app.started.is_set() and app.info["running"]
     assert not app.info["task_controls"] and not app.info["init_token"]
@@ -157,7 +163,7 @@ def scripted_run(app, fixture, monkeypatch, *, failure=None, helper=False):
             segments=[SimpleNamespace(at=lambda _: fixture.state.q[29:43])],
         )
         app.expires = app.lease_until
-        app.event("ready", "Test pickup approved.")
+        app.event("ready", "Test pickup approved.", target={"table_offset_mm": 58.0})
 
     def move():
         steps.append(1)
@@ -197,6 +203,17 @@ def scripted_run(app, fixture, monkeypatch, *, failure=None, helper=False):
         steps.append(task.number)
         if failure != "no_evidence":
             measure(fixture, port, task.number)
+        for batch in demonstrations:
+            for command in batch:
+                if command.op == "wait_until":
+                    # Keep the timing of this passive wait separate from the
+                    # fixture clock that supplies the dashboard heartbeat.
+                    from conftest import Clock
+                    timer = Clock()
+                    with monkeypatch.context() as patch:
+                        patch.setattr(sequence_control, "time", timer)
+                        patch.setattr(cancelled, "wait", timer.sleep)
+                        sequence.maintain(command)
         if failure == "mid_sequence":
             app.command("/api/stop")
 
@@ -251,6 +268,7 @@ def test_one_init_executes_enabled_tasks_and_holds_across_checkpoints(
     assert not app.review_enabled
     result, steps = scripted_run(app, observation_robot, monkeypatch, helper=omit_switch)
     assert result == 0
+    assert app.sequence.bench.table_z_m == 0.058
     assert steps == [t.number for t in tasks]
     assert app.machine.current is None
     app.robot.bench_port.connect_bench.assert_called_once()
@@ -316,6 +334,7 @@ def test_init_requires_fresh_lease_and_initial_pose(observation_robot, tmp_path)
     observation_robot.state.q[29:36] = REST_RIGHT
     assert app.snapshot()["init_token"] is None
     observation_robot.state.q[29:36] = INITIAL_RIGHT
+    app._refresh_height()
     stale = app.snapshot()["init_token"]
     assert stale
     app.init_until = 0
@@ -331,8 +350,87 @@ def test_init_requires_fresh_lease_and_initial_pose(observation_robot, tmp_path)
     app.command("/api/stop")
 
 
+def test_automatic_offset_is_bound_to_current_initial_pose(observation_robot, tmp_path):
+    app = make_app(observation_robot, tmp_path, execute=True)
+    assert not app.snapshot()["init_token"]
+    app._refresh_height()
+    old = app.snapshot()
+    assert old["init_token"] and "height_range_mm" not in old
+    observation_robot.state.q[29:36] = REST_RIGHT
+    assert not app.snapshot()["init_token"]
+    observation_robot.state.q[29:36] = INITIAL_RIGHT
+    app._refresh_height()
+    with pytest.raises(RuntimeError, match="expired"):
+        app.command("/api/init-tasks", old["init_token"])
+    init_tasks(app)
+    assert app.initial_table_offset_mm == 58
+    for offset in (54, 62):
+        app._verify_height({"table_offset_mm": offset})
+    for offset in (53.9, 62.1):
+        with pytest.raises(RuntimeError, match="agree within"):
+            app._verify_height({"table_offset_mm": offset})
+
+
+def test_no_sequence_request_without_a_valid_plane(observation_robot, tmp_path, monkeypatch):
+    app = make_app(observation_robot, tmp_path, execute=True)
+    monkeypatch.setattr(bench_vision, "observe_table", Mock(side_effect=ValueError("No dominant tabletop")))
+    app._refresh_height()
+    current = app.snapshot()
+    assert not current["init_token"] and "height_range_mm" not in current
+    assert "No dominant tabletop" in current["init_block"]
+
+
+def test_automatic_recheck_blocks_planning_on_changed_table(observation_robot, tmp_path, monkeypatch):
+    app = make_app(observation_robot, tmp_path, execute=True)
+    init_tasks(app)
+    monkeypatch.setattr(bench_vision, "observe_table", lambda robot: SimpleNamespace(offset_m=0.031))
+    monkeypatch.setattr(app, "_watch_planning", lambda: None)
+    monkeypatch.setattr(app, "plan_pickup", Mock())
+    assert app.operate() == 1
+    app.plan_pickup.assert_not_called()
+    assert "agree within" in app.info["message"]
+
+
+@pytest.mark.parametrize("offset", [float("nan"), float("inf"), -0.011, 0.011])
+def test_no_token_for_invalid_automatic_offset(observation_robot, tmp_path, monkeypatch, offset):
+    app = make_app(observation_robot, tmp_path, execute=True)
+    monkeypatch.setattr(bench_vision, "observe_table", lambda robot: SimpleNamespace(offset_m=offset))
+    with session_limits({"station": {"measured_height_mm": [-10, 10]}}):
+        app._refresh_height()
+        data = app.snapshot()
+        assert not data["init_token"] and "measured_height_mm" in data["init_block"]
+        assert not app.started.is_set()
+
+
+def test_height_drift_is_independent_of_instruments_and_reference_tolerance(observation_robot, tmp_path):
+    app = make_app(observation_robot, tmp_path, execute=True)
+    app.move = Mock()
+    with session_limits({"station": {"height_agreement_mm": 20}}):
+        init_tasks(app)
+        app.table = SimpleNamespace(offset_m=0.058)
+        app.plan = object()
+        app.info["target"] = {"table_offset_mm": 52.0}
+        with pytest.raises(Blocked, match="offset_drift_mm"):
+            app._begin_stream()
+    app.move.assert_not_called()
+
+
+def test_late_start_rejects_table_drift(observation_robot, tmp_path, monkeypatch):
+    app = make_app(observation_robot, tmp_path, execute=True, tasks=TASKS[3:4], instrumented=True)
+    readings = [SimpleNamespace(offset_m=h) for h in (0.058, 0.056, 0.060)]
+    monkeypatch.setattr(bench_vision, "observe_table", Mock(side_effect=readings))
+    monkeypatch.setattr(app, "_watch_planning", lambda: None)
+    app.bridge.arm = Mock()
+    init_tasks(app)
+    with session_limits({"station": {"offset_drift_mm": 3.0}}):
+        assert app.operate() == 1
+    assert "Table offset changed" in app.info["message"]
+    app.bridge.arm.assert_not_called()
+
+
 def test_no_initial_heartbeat_no_planning(observation_robot, tmp_path, monkeypatch):
     app = make_app(observation_robot, tmp_path, execute=True)
+    app._refresh_height()
     app.command("/api/init-tasks", app.snapshot()["init_token"])
     monkeypatch.setattr(app.heartbeat_received, "wait", lambda timeout: False)
     monkeypatch.setattr(app, "plan_pickup", Mock())
@@ -378,6 +476,28 @@ def test_late_entry_is_read_only_without_instruments(observation_robot, tmp_path
     for path in ("locate", "plan-pickup", "start", "initial-pose", "init-tasks"):
         with pytest.raises(RuntimeError):
             app.command("/api/" + path, "wrong")
+
+
+def test_read_only_rest_path_reports_contact_once_without_actuating(
+    observation_robot, tmp_path, monkeypatch
+):
+    app = make_app(observation_robot, tmp_path, execute=False)
+    observation_robot.state.q[29:36] = REST_RIGHT
+    app.camera.status = lambda: dict(ok=True, sensor="D435i", has_depth=True)
+    inspect = Mock(side_effect=ValueError("Modeled self-contact between A and B."))
+    monkeypatch.setattr(workflow, "preflight_pose", inspect)
+    polls = iter([None, None, "stop"])
+
+    def poll():
+        if next(polls) == "stop":
+            app.command("/api/stop")
+
+    monkeypatch.setattr(app, "process", poll)
+    assert app.operate() == 1
+    inspect.assert_called_once_with(app, observation_robot.state, "initial", app._cancel_check)
+    assert any("self-contact between A and B" in e["message"] for e in app.info["events"])
+    assert not app.started.is_set() and not app.pose_paths and app.jobs.empty()
+    app.bridge.request_stop.assert_not_called()
 
 
 def test_shadow_stop_invalidates_pending_init_without_actuating(
@@ -476,6 +596,18 @@ def test_posture_shutdown_only_requests_stop_for_possible_motion(
     assert app.info["stop_pending"] == (outcome == "unconfirmed")
     assert not app.info["task_controls"]
     assert app.machine.status[TASKS[1].id] == "pending"
+
+
+def test_stop_confirmation_does_not_repeat_the_fault(observation_robot, tmp_path, monkeypatch, capsys):
+    app = make_app(observation_robot, tmp_path, execute=True)
+    app.servo_fault = "Pickup step 3/6.\nMeasured joints | short by 0.022 mm."
+    monkeypatch.setattr(app, "process", lambda: app.command("/api/stop"))
+    assert app.operate() == 1
+    output = capsys.readouterr().out
+    assert output.count("short by 0.022 mm") == output.count("Stop confirmed.") == 1
+    report = json.loads((tmp_path / "report.json").read_text())
+    assert report["message"] == app.servo_fault + "\nStop confirmed."
+    assert report["events"][-1]["message"] == "Stop confirmed."
 
 
 def test_stop_survives_unconfirmed_shutdown(observation_robot, tmp_path, monkeypatch):

@@ -127,6 +127,7 @@ aside { display: grid; gap: var(--gap); min-width: 0; }
 .eyebrow { color: var(--teal); font-size: 11px; letter-spacing: .085em; font-weight: 750; text-transform: uppercase; }
 h1 { font-size: clamp(25px, 2.3vw, 32px); letter-spacing: -.045em; line-height: 1.12; margin: 15px 0 10px; }
 #message { color: var(--muted); margin-bottom: 18px; }
+#message, #events li, #thermal-block, #depth-check { white-space: pre-line; overflow-wrap: anywhere; }
 /* Keep the controls steady when the motion message changes. */
 [data-mode="execute"] #message { min-height: 3lh; }
 button {
@@ -151,7 +152,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline-offse
 #astra-review .row { flex-wrap: wrap; gap: 6px; }
 #review-reason { font-size: 14px; margin-top: 9px; }
 #guide-notice, #review-notice { padding-left: 10px; border-left: 3px solid var(--teal); }
-#table-match[data-tone="warn"], #init-block, #planning-issues { color: #874300; }
+#init-block, #planning-issues { color: #874300; }
 #pose-controls { padding: 15px; border-radius: 9px; margin-bottom: 16px; background: #f2f7fa; }
 #pose-controls > .row { flex-wrap: wrap; margin-bottom: 12px; }
 #pose-motion { font-size: 14px; font-weight: 600; margin-bottom: 15px; }
@@ -160,9 +161,6 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline-offse
 #initial-pose:enabled { background: #924409; }
 #stop { background: var(--red); min-height: 40px; gap: 5px; touch-action: manipulation; }
 #controls { margin-top: 16px; }
-#table-check { margin-block: 12px; }
-#table-label { display: block; font-size: 14px; margin-bottom: 6px; }
-#table-measured { width: 100%; height: 38px; padding: 6px 10px; border: 1px solid var(--rule); border-radius: 6px; font: inherit; }
 #rest-pose:enabled { background: #164b63; }
 #position { overflow-wrap: anywhere; }
 .caption { color: var(--muted); font-size: 13px; margin-top: 9px; }

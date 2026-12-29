@@ -200,7 +200,7 @@ def test_station_with_recorded_astra_answers(tmp_path, monkeypatch, veto, xy, se
     monkeypatch.setattr(gpt_cli, "resolve_codex", lambda: "offline")
     monkeypatch.setattr(gpt_cli, "codex", decide)
     opts = cli_config.DEFAULTS | {
-        "supervision": {"guide": True, "review": True, "level-table": True},
+        "supervision": cli_config.DEFAULTS["supervision"] | {"guide": True, "review": True},
         # These recorded pickup trials put the mug in the right-side kettle
         # approach. Keep the kettle clear of the isolated pickup workspace.
         "scene": cli_config.SCENE | {"cup": xy, "kettle": [0.565, -0.245]},
@@ -219,17 +219,28 @@ def test_station_with_recorded_astra_answers(tmp_path, monkeypatch, veto, xy, se
         app.command("/api/plan-pickup")
         app.process()
         assert app.info["phase"] == "ready", app.info["message"]
+        assert app.info["level_table"] and "configured_mm" not in app.info["depth_check"]
+        surface = app.info["depth_check"]["surface"]
+        assert app.info["target"]["table_offset_mm"] == pytest.approx(1000 * surface["offset_m"])
+        assert app.info["target"]["table_z_m"] == pytest.approx(surface["level_z_m"])
         np.testing.assert_allclose(app.info["target"]["xy_m"], xy, atol=0.002)
         token = app.info["challenge"]
         assert not robot.body.armed
+        reference = app.initial_table_offset_mm
+        for invalid in (None, 20):
+            app.initial_table_offset_mm = invalid
+            with pytest.raises(RuntimeError, match="table offset|Table estimates"):
+                app.command("/api/start", token)
+        app.initial_table_offset_mm = reference
+        assert not robot.body.armed and app.jobs.empty()
         # A challenge cannot approve a proposal that changed since preflight.
         proposed = app.info["primitives"]
         app.info["primitives"] = proposed[:-1]
         with pytest.raises(RuntimeError, match="No approved"):
-            app.command("/api/start", token, measured_mm=58)
+            app.command("/api/start", token)
         assert not robot.body.armed and app.jobs.empty()
         app.info["primitives"] = proposed
-        app.command("/api/start", token, measured_mm=58)
+        app.command("/api/start", token)
         app.command("/api/heartbeat", token)
 
         monkeypatch.setattr(real_motion, "time", clock)

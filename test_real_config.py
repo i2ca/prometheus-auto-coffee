@@ -1,7 +1,10 @@
 """Offline execution requires the same validated bench and camera on both ports."""
 
 import json
+from contextlib import nullcontext
 from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -92,6 +95,75 @@ def test_pose_only_does_not_require_finger_approval(profiles):
     (profiles / "dex3-contact.json").unlink()
     args = robot_io.settings(DEFAULTS | {"real_robot": True, "enable-poses": True}, execute=False)
     assert args.bench == BENCH and args.enable_poses and not args.execute
+
+
+def _commissioned_profile():
+    return {
+        "schema": "prometheus-station-io/1",
+        "robot_host": "192.168.123.164",
+        "head_serial": "327122071538",
+        "passive_joint": 20,
+        "left_dex3_hold_verified": True,
+        "bench_instruments_verified": True,
+        "sequence_validated_on_hardware": True,
+        "source": {"station_id": "fixture", "endpoint": "ipc:///tmp/fixture-test"},
+    }
+
+
+@pytest.mark.parametrize("change", [
+    {"left_dex3_hold_verified": 1},
+    {"bench_instruments_verified": False},
+    {"sequence_validated_on_hardware": False},
+    {"head_serial": "synthetic"},
+    {"robot_host": "127.0.0.1"},
+    {"passive_joint": 19},
+    {"source": {}},
+    {"missing_support_is_ok": True},
+])
+def test_unverified_instruments_cannot_enable_a_sequence(profiles, change):
+    (profiles / "bench-io.json").write_text(json.dumps(_commissioned_profile() | change))
+    options = DEFAULTS | {"real_robot": True}
+    with pytest.raises(ValueError):
+        robot_io.settings(options, execute=True, needs_sequence=True)
+    assert robot_io.settings(options, execute=True, needs_sequence=False).instrument_source is None
+    assert robot_io.settings(options, execute=False, needs_sequence=True).instrument_source is None
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_physical_acquisition_keeps_review_and_needs_fresh_instruments(
+    profiles, frame, monkeypatch, installed
+):
+    import real_bench
+    from task_machine import TASKS
+    from workflow import Workflow
+
+    if installed:
+        (profiles / "bench-io.json").write_text(json.dumps(_commissioned_profile()))
+    options = DEFAULTS | {"real_robot": True}
+    args = robot_io.settings(options, execute=True, needs_sequence=True)
+    source = object()
+    receiver = Mock(return_value=nullcontext(source))
+    body = SimpleNamespace(bench_ready=False, left_hand=lambda: np.zeros(7))
+    bridge = Mock(return_value=nullcontext(body))
+    monkeypatch.setattr(real_bench, "BenchReceiver", receiver)
+    monkeypatch.setattr(robot_io, "Bridge", bridge)
+    monkeypatch.setattr(robot_io, "RealCamera", lambda host: nullcontext(None))
+    with robot_io.open_robot(args) as robot:
+        app = Workflow(robot, robot_io.controller_settings(args), profiles, TASKS[:2])
+        assert app.review_enabled
+        assert robot.diagnostics()["left_rad"] == [0.] * 7
+        if installed:
+            receiver.assert_called_once_with(_commissioned_profile()["source"])
+            assert robot.bench_port is body and bridge.call_args.kwargs["bench"] is source
+            assert "fresh bench instruments" in robot.planning_issues(frame, True)[0]
+            body.bench_ready = True
+            assert not robot.planning_issues(frame, True)
+            assert robot.diagnostics()["bench_status"] == "Live"
+        else:
+            receiver.assert_not_called()
+            assert robot.bench_port is None and bridge.call_args.kwargs["bench"] is None
+            assert not robot.planning_issues(frame, True)
+            assert "Further motion is blocked" in app.info["sequence_notice"]
 
 
 def test_no_fallback_to_zed_for_supervised_motion(profiles, frame):

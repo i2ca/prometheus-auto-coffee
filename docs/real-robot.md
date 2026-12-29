@@ -2,7 +2,9 @@
 
 [Setup](../README.md#run-from-a-fresh-clone) · [Workflow](workflow.md) · [Shared control](shared-pickup.md) · [Bench template](bench.example.json)
 
-**Start with read-only observation.** The physical adapter is experimental. The integrated workflow has not been validated end to end on Prometheus. Task 1 supports two-arm positioning and a supervised right-handed empty-mug lift. Tasks 2–9 require bilateral hand commands and instrumented bench feedback unavailable on the current physical adapter. If selected after task 1, further motion is blocked while the active hold continues. Simulation results confer no physical permissions.
+**Start with read-only observation.** The physical adapter is experimental. The integrated workflow has not been validated end to end on Prometheus. The current installation has the robot and camera, with passive left Dex3 telemetry from the v3 bridge. It supports two-arm positioning and a supervised right-handed empty-mug lift. It has no verified independent bench instruments or authorization for bilateral hand commands. If tasks 2–9 are selected after task 1, the controller holds the mug and blocks further motion. Simulation results confer no physical permissions.
+
+The optional [bench I/O adapter](bench-io.md) requires separate commissioning. A commissioned sequence needs fresh feedback from both hands and the independent instrument receiver. The left arm and hand targets stay fixed. Only the right hand manipulates objects. Receiving left-hand telemetry alone grants no control authority.
 
 Before any separately authorized motion, follow the lab's G1 procedures and [Unitree guidance](https://github.com/unitreerobotics/unitree_robotskills#6-safety). A trained operator must be beside the secured robot with exclusive control, a clear workspace and the physical stop in reach. A remote desktop cannot provide that stop. The browser relies on the network. The application has no independent balance, slip or comprehensive collision detection.
 
@@ -33,12 +35,12 @@ The DGX reads the team's [robot services](https://github.com/i2ca/UnifoLM-WLA-Pr
 | Transport | Purpose |
 | --- | --- |
 | ZMQ SUB 5555 | `cameras_wla_server.py` publishes `head_stereo_left`, timestamps and camera profile. The D435i stream needs aligned raw depth. |
-| ZMQ SUB 6001, 6002, 6004, 6007 | The v3 bridge supplies body state, right Dex3 and pressure, mode, panic latch and physical button state. |
+| ZMQ SUB 6001, 6002, 6004, 6007 | The v3 bridge supplies body state, right Dex3 feedback and pressure, passive left Dex3 feedback, mode, panic latch and physical button state. |
 | HTTP GET 8095 `/estado.json` | The diagnostic panel supplies separate motor casing and winding temperatures. |
 | HTTP GET 8095 `/cintura.json` | Check for busy pose or waist routines before acquiring the arms. The controller sends no pose requests to the Jetson panel. |
 | ZMQ PUSH 6006 | Request a latched stop in a motion-enabled session. The console sends no rearm command. |
 | ZMQ PUSH 6000 | `rt/arm_sdk` targets for both arms and the measured waist hold during positioning, lift and subsequent holds. No locomotion. |
-| ZMQ PUSH 6003 | Right Dex3 commands during the supervised pickup and continued hold. No left-hand finger stream. |
+| ZMQ PUSH 6003 | Right Dex3 commands during the supervised pickup and continued hold. Only a commissioned bilateral sequence can issue fixed left-hand targets. |
 
 ### If the console is waiting for the head camera
 
@@ -61,7 +63,7 @@ conda activate g1
 python cameras_wla_server.py --sem-punhos --cabeca-realsense-como-zed --cabeca-realsense-enquadramento largo
 ```
 
-Camera-only readout allows inspection of the live image. Without fresh joint feedback the console cannot request a task plan, check a path or record a task reference. Verify that `head_stereo_left` identifies the expected D435i. A ZED can share this key but requires its own calibration and supports preview only.
+Camera-only readout allows inspection of the live image. Without fresh joint feedback the console cannot request a task plan, check a path or record a task reference. Verify that `head_stereo_left` identifies the expected D435i. A ZED can share this key but requires its own calibration and supports pixel coordinates only.
 
 ## Private station files
 
@@ -69,12 +71,12 @@ Camera-only readout allows inspection of the live image. Without fresh joint fee
 
 | File under `config/local/` | Purpose |
 | --- | --- |
-| `bench.json` | Signed tabletop height relative to the pelvis, mug height and outside diameter in meters, and validated contact threshold in kPa. |
+| `bench.json` | Measured bench profile for authorization, mug height and outside diameter in meters, and validated contact threshold in kPa. The recorded `table_z_m` never supplies the working height. |
 | `dex3-contact.json` | Operator-confirmed right Dex3 lift record for the same bench, mug, threshold and passive joint 20. |
 | `head-d435i.json` | Matching color intrinsics, measured mount, camera identity, aligned depth and 0.001 m depth scale. |
 | `head-zed.json` | Optional ZED calibration for read-only preview. |
 
-For any physical motion, `--enable-poses` and `--execute` require `head-d435i.json` and `bench.json` under `config/local/`. Both reject `--calibration` and `--bench` overrides. Only read-only sessions without arm controls accept alternative paths. For `--execute` the [execution profile check](../real_config.py) also requires the approved right-hand record. The recorded setup uses a 70 mm diameter, 83 mm tall empty mug, tabletop 58 mm above the pelvis origin and 1.922 kPa opposing contact threshold. Verify the actual setup independently. A change to `limits.contact.validated_kpa` alone cannot validate a new grasp.
+For any physical motion, `--enable-poses` and `--execute` require `head-d435i.json` and `bench.json` under `config/local/`. Both reject `--calibration` and `--bench` overrides. Only read-only sessions without arm controls accept alternative paths. For `--execute` the [execution profile check](../real_config.py) also requires the approved right-hand record. The recorded setup uses a 70 mm diameter, 83 mm tall empty mug and 1.922 kPa opposing contact threshold. Verify the actual setup independently. A change to `limits.contact.validated_kpa` alone cannot validate a new grasp.
 
 ### D435i head mount in Shadow
 
@@ -89,14 +91,32 @@ The [bundled URDF](../config/g1-d435i-mount.urdf) provides a nominal mount for S
 In the read-only console, inspect camera age, stop circuit, starting pose, body and hand measurements, base tilt and temperatures. A latched stop can remain latched during observation. Keep the operator outside the motion envelope while checking geometry.
 
 - The marker shows the last detected rim center. It does not track a moving mug. The controller checks reachability and clearance along the proposed trajectory. Check X forward, Y left and Z up against independent measurements. A pixel-only result cannot validate a mount or reach.
-- Measure `table_z_m` from the pelvis origin, `mug_height_m` to the top rim and `mug_diameter_m` across the cylindrical body excluding the handle. Use the straight-sided, unbreakable empty mug with the handle to the robot's left. Keep `contact_kpa` null until validated. A positive `shadow_contact_kpa` candidate with null `contact_kpa` permits a preview.
+- Verify `mug_height_m` to the top rim and `mug_diameter_m` across the cylindrical body excluding the handle. Use the straight-sided, unbreakable empty mug with the handle to the robot's left. Keep `contact_kpa` null until validated. A positive `shadow_contact_kpa` candidate with null `contact_kpa` permits a preview.
 - A read-only task 1 preview via **Init tasks** requires the measured initial posture and an open, unloaded right hand. The controller obtains a new localization, asks Astra for [six bounded primitives](shared-pickup.md#the-six-command-pickup-profile), checks the complete proposal and computes a trajectory from measured joints. Compare the captured image, `observation.json`, `depth-check.json`, `policy-reply.json` and `plan.json` when available. A Shadow plan cannot execute.
+
+### Diagnose a rejected mug wall fit
+
+Open `capture-XX/depth-check.json` for the initial observation. If a later exposure fails the angular or radial checks, `depth-recheck.json` records the failing frame's timestamp and fit separately. The console and **Activity** identify each violated key under `limits.depth`.
+
+During pickup planning, a rejected wall fit can trigger [another RGB-D observation](shared-pickup.md#automatic-rim-retries). Weak or ambiguous rim fits and model requests use the same limit of three total observations by default. The controller allows up to 1.2 s for a new RGB image and 0.8 s for changed depth. The deadline for acquiring a fresh pair of checkpoint observations is 1.0 s. These acquisition windows do not extend the heartbeat, telemetry age or motor watchdog limits.
+
+In `wall_fit`, `arc_deg` measures the angular span between the 5th and 95th percentiles. Each of the 18 ten-degree sectors needs at least `min_samples_per_bin` points to count toward `min_occupied_bins`. The radial RMS error `residual_mm` measures how closely the inliers follow the mug cylinder. The separate `surface.median_error_mm` measures the tabletop plane. Only `wall_fit.failed_limits` lists the rejected angular or radial checks.
 
 ### Diagnose grasp height without motion
 
-Shadow estimates the tabletop from D435i depth, checks local support near the mug and aligns the surface normal to IMU vertical around the camera center. The measured mug height defines the rim plane. **Level table Z at mug** is relative to the pelvis. Check fit quality and compare with independent measurements. A horizontal plane cannot resolve camera yaw, translation or IMU bias.
+The controller fits a tabletop plane to D435i depth and aligns its normal to IMU vertical around the camera center. Both arm positioning and task planning require a reliable estimate. There is no fallback to `bench.json`. For pickup, the controller also checks local support near the mug and uses the measured mug height to locate the rim. A horizontal plane cannot resolve camera yaw, translation or IMU bias.
 
-Execution normally uses the fixed bench profile. The experimental `--level-table` option applies the depth and IMU correction during execution. Measure the tabletop and pelvis origin independently from the same floor datum in the initial posture. Enter tabletop minus pelvis height in millimeters, positive when the table is higher. Never copy the displayed estimate. Enter the independent measurement before selecting **Init tasks**. The server checks agreement before motion, within 4 mm by default.
+The pickup diagnostics distinguish three measurements in `depth-check.json`.
+
+| Field | Meaning |
+| --- | --- |
+| `surface.z_m` | Pelvis-frame Z at the mug from the optical plane before alignment. The wall fit uses this plane. `table_delta_mm` is the local surface Z minus this optical Z in millimeters. |
+| `surface.level_z_m` | Pelvis-frame Z at the mug after alignment, shown as **Table Z at mug**. This depends on the mug location when the pelvis tilts. |
+| `surface.offset_m` | Signed vertical distance from the pelvis origin to the aligned tabletop along IMU vertical. The controller compares this distance across captures. |
+
+At the initial posture the controller estimates the tabletop offset locally without calling Astra. It rechecks the offset before task motion. The console requires no height entry or confirmation. Only the sensor estimate determines the planned height.
+
+Verify the physical setup independently before **Init tasks**. Stay outside the motion envelope. Measure the tabletop and pelvis origin heights from the same floor reference. Subtract the pelvis height from the tabletop height. The result is positive when the table is higher. Compare it with `surface.offset_m` from a read-only check in the same setup. If the measurements disagree, verify the bench and calibration before proceeding.
 
 ### Pickup start tolerances
 
@@ -114,6 +134,11 @@ The controller compares the bridge average of each motor with the diagnostic pan
 
 Missing, stale, invalid or inconsistent readings block motion. The panel freshness limit defaults to one second and the allowed average discrepancy to 1 °C. The bridge monitor checks readiness during arm movement, position holds and the lift. A fault during active control requests a stop.
 
+For a thermal stop, check **Activity** or the message in `events.jsonl`. The event preserves the readings that triggered the stop. The final status can contain a later sample. Each affected SDK joint has its own bridge mean, panel mean, casing and winding readings and signed difference (bridge minus panel).
+
+- `limits.thermal.average_error_c` applies to the absolute difference between the two means. Only a difference above the limit triggers this check.
+- `limits.thermal.casing_limit_c` and `limits.thermal.winding_limit_c` apply at or above the cutoff. A **measured** value comes from the panel. A **conservative estimate** adds twice the positive difference between the means to a single channel. This check can trigger even when the means agree within tolerance.
+
 ## Configure pickup limits
 
 Edit `limits` in [config.yaml](../config.yaml) or the file selected with `--config`. Restart the station after changes. A partial profile inherits built-in defaults for omitted keys. A vector replaces the whole corresponding vector. Inspect the result offline with `--show-config`. The same numerical checks apply on the physical robot and in both simulators.
@@ -126,10 +151,11 @@ Edit `limits` in [config.yaml](../config.yaml) or the file selected with `--conf
 | IK, speed, tracking, contact and motor targets | `motion`, `contact`, `motor` |
 | Sensor freshness, command watchdog and heat | `telemetry`, `bridge`, `thermal` |
 | Measurements, plan lifetime, heartbeat and display | `station`, `console` |
+| Minimum elapsed waits on an instrumented bench | `process` |
 
 ## Initial pose on Prometheus
 
-**The new two-arm trajectory has not been validated on the physical robot.** The [shared planner](../pose_motion.py) needs the calibrated D435i profile in `config/local/head-d435i.json` and the measured tabletop height in `config/local/bench.json`. Verify the mount, aligned depth, bench geometry and measured starting posture first. The Jetson panel supplies diagnostics and a busy check. It does not run the trajectory. Do not run another pose routine or controller concurrently.
+**The new two-arm trajectory has not been validated on the physical robot.** Both directions require the calibrated D435i and bench profiles. The [shared planner](../pose_motion.py) uses the plane estimated from depth and the IMU to check table clearance. Verify the mount, aligned depth, bench geometry and measured starting posture first. The Jetson panel supplies diagnostics and a busy check. It does not run the trajectory. Do not run another pose routine or controller concurrently.
 
 The planner assumes the table edge is **at least 120 mm forward of the pelvis origin**. Measure this independently. Inspect the entire swept volume in front of the robot and to both sides, including roughly 0.7 m on each side of the pelvis. The hands swing laterally outside the camera view. The modeled table and visible depth cannot establish that the route is clear. Do not proceed if the geometry or clearance is uncertain.
 
@@ -139,14 +165,22 @@ For separately authorized arm positioning without lift permission, use the follo
 ./prometheus --real_robot true --only-task 1 --no-execute --enable-poses
 ```
 
-1. Check **REAL · Arm poses and preview**, the Jetson address, fresh camera and feedback, Loco, motor health and the physical stop. Verify both hands are empty and open. The left hand has no finger telemetry in this application.
+1. Check **REAL · Arm poses and preview**, the Jetson address, fresh camera and feedback, Loco, motor health and the physical stop. Verify both hands are empty and open. Passive left finger readings cannot establish that the hand is empty.
 2. Check the path before each movement. In **Arm position**, select **Move to initial pose** from measured rest or **Return to rest pose** from the measured initial position. Each button requests the motion directly. Returning invalidates any pickup plan. Each direction moves both arms together, holds the measured waist angles and leaves left wrist pitch (SDK joint 20) passive. The controller sends no finger commands during positioning.
 3. Stay beside the secured robot and keep the original console tab open. **Holding** indicates an active 50 Hz servo, including after returning to rest and while waiting for Astra. The original tab renews the lease throughout the movement and hold. Switching to a terminal or resizing the window leaves control active. A page reload cannot take over the lease.
 4. When finished, select **Stop robot** or press Escape in the focused console and check the independent latch status. The controller requests a stop if you close or reload the page, the heartbeat expires or feedback becomes invalid. Use the physical stop in an emergency or if a stop remains unconfirmed. Never retry an ambiguous request or rely on closing the tab. Follow the local recovery procedure before a new session.
 
 The same [arm controls](shared-pickup.md#arm-positioning) are included in `--execute`. Do not combine `--enable-poses` and `--execute`. Selecting **Init tasks** in an execution session allows the controller to transfer the initial hold directly to the lift after planning and verification. A latched stop ends that possibility. The console never rearms the bridge.
 
+### Passive left wrist stop
+
+SDK joint 20 is the pitch joint of the left wrist. It receives zero gains and torque. Only driven joints must reach the requested waypoint angle, but both arms, including the passive wrist, must settle before advancing. The clearance model uses the measured wrist angle.
+
+If **Passive left wrist moved during posture control** appears, the wrist moved outside the allowed range relative to its angle when the controller acquired the arms. The event records the starting angle, measured angle, absolute change and limit in radians. Verify the stop locally and inspect the wrist and encoder readings under the station's recovery procedure before another trial.
+
 ## One supervised trial
+
+The revised second pickup waypoint moves the wrist 20 mm farther to the robot's right. The default `limits.motion.pickup_side_offset_mm` is 68 mm from the seating pose, putting wrist Y at −121 mm for a 70 mm mug. This approach has not been validated on hardware. Check the entire [six-command path](shared-pickup.md#the-six-command-pickup-profile) against the measured setup.
 
 Only after local authorization, independent measurements, read-only checks and agreement on a recovery procedure, close other idle sessions and open a fresh session on the DGX.
 
@@ -155,11 +189,11 @@ Only after local authorization, independent measurements, read-only checks and a
 ```
 
 1. Check **REAL · Supervised motion** and the Jetson address. Check the workspace, physical stop, Loco mode, temperatures, initial pose and open right hand. If starting at rest, use the [arm controls](#initial-pose-on-prometheus) in this same session.
-2. Before starting, verify the empty, unbreakable 70 mm mug and its handle on the robot’s left, the measured tabletop, clear workspace and exclusive control. Check localization in a separate read-only session first. If using `--level-table`, enter the independent height measurement.
+2. Before starting, verify the empty, unbreakable 70 mm mug and its handle on the robot’s left, the measured tabletop, clear workspace and exclusive control. Check localization and [verify the bench geometry independently](#diagnose-grasp-height-without-motion) in a separate read-only session first.
 3. Select **Init tasks** once. The controller requests localization and planning, validates the proposed path and repeats scene, posture and contact-readiness checks before moving. The shipped limits require RGB and depth centers within 15 mm in one capture and a repeatable rim within 4 mm across captures. Keep the original tab open. Releasing the mouse does not stop motion.
 4. The controller supports the waist and measured left arm with joint 20 passive. The right arm and Dex3 perform the grasp. By default at least four distinct samples and 250 ms of sustained opposing contact are required before the 55 mm wrist lift. Contact checks continue through the lift and raised hold.
 5. After the planned one-second hold, the same servo keeps sending arm and finger targets at 50 Hz. Supervise the automatic Astra review of four images and telemetry. The physical adapter requires a visible lift, continued opposing pressure and fresh stationary measurements. An uncertain result blocks progress. Inspect the actual mug and stop if you detect slipping or a discrepancy.
-6. **A completed or blocked task can still have active motor control.** Continue supervision. On this physical adapter the controller sends no lowering, opening or retreat command after the lift. Follow the agreed local recovery procedure, select **Stop robot** or press Escape in the focused console, and verify the stop. **Stopping can release the mug.** The controller cannot rearm the robot.
+6. **A completed or blocked task can still have active motor control.** Continue supervision. In this task 1 trial the controller sends no lowering, opening or retreat command after the lift. Follow the agreed local recovery procedure, select **Stop robot** or press Escape in the focused console, and verify the stop. **Stopping can release the mug.** The controller cannot rearm the robot.
 
 The trial can stop if you close or reload the page, the heartbeat expires, feedback goes stale, video stops or the hand loses opposing contact during the lift or hold. Browser suspension or timer throttling can interrupt heartbeats. The default heartbeat lease is 500 ms and the command watchdog watches for 100 ms gaps. Use the physical stop in an emergency or when a stop is unconfirmed.
 
@@ -167,7 +201,9 @@ The optional [approach guide](shared-pickup.md#what-astra-decides) sends additio
 
 ## Observe task boundaries
 
-With all tasks selected, a successful physical lift reaches task 2 and blocks because the current bridge lacks the bilateral hand command channel and appliance measurements. The controller continues holding the raised mug. Do not start another controller or intervene in the workspace during that hold. End supervised control under the local recovery procedure, verify the stop and close the session before a separate observation.
+With all tasks selected on the current installation, a successful physical lift reaches task 2 and blocks. The controller continues holding the raised mug. Do not start another controller or intervene in the workspace during that hold. End supervised control under the local recovery procedure, verify the stop and close the session before a separate observation.
+
+For a [commissioned bench](bench-io.md), the [heating and drainage checks](workflow.md#heating-and-drainage) require elapsed waits of 270 s for task 4 and 8 s for task 7 by default. Numeric water temperature and scale weight are not completion criteria. Support, grip, automatic heater cutoff, drainage, flow and spill checks remain mandatory where applicable. The motor temperature and stop interlocks remain active throughout.
 
 For an authorized, later read-only start, use the following command.
 
@@ -175,7 +211,7 @@ For an authorized, later read-only start, use the following command.
 ./prometheus --real_robot true --no-execute --no-enable-poses --start-at 2
 ```
 
-To compare a previous task 1 checkpoint, add `--resume runs/real-coffee-EXAMPLE/checkpoints/01-pick_up_mug.json` with the actual file from the same station and select **Init tasks**. The comparison cannot restore a grasp, enable motion or mark an external task as passed. The physical kettle switch differs from the simulated fixture. Skipping the switch cannot supply the missing temperature, seating or heating signals. See [state transitions](workflow.md#state-transitions).
+To compare a previous task 1 checkpoint, add `--resume runs/real-coffee-EXAMPLE/checkpoints/01-pick_up_mug.json` with the actual file from the same station and select **Init tasks**. The comparison cannot restore a grasp, enable motion or mark an external task as passed. The physical kettle switch differs from the simulated fixture. Skipping the switch cannot establish seating, heating or automatic cutoff. See [state transitions](workflow.md#state-transitions).
 
 ## Adding feedback
 

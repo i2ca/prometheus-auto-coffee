@@ -9,9 +9,11 @@ import webbrowser
 from contextlib import ExitStack
 from pathlib import Path
 
+import bench_vision
 import robot_io
-from real import Station, check_height, record_head
-from real_motion import check_pose, opposing_pads
+from initial_pose import preflight_pose
+from real import Station, check_table_offset, record_head
+from real_motion import check_pose, opposing_pads, right_pose
 from robot_limits import limits
 from simulators import execution_enabled
 from station import Console
@@ -32,14 +34,15 @@ class Workflow(Station):
         self.allowed = allowed
         self.resume = resume
         self.init_until = 0.0
-        self.measured_mm = None
+        self._pending_offset_mm = None
+        self._height_issue = ""
+        self.table = None
         self.origins = {}
         self.landmarks = {}
         if self.execute and resume:
             raise Blocked("A saved observation cannot authorize motion.")
-        if self.execute and robot.bench_port is None:
-            # No support switch to corroborate a lifted mug. Ask Astra to
-            # assess the recorded lift as well as checking pressure and FK.
+        if self.execute and (robot.bench_port is None or robot.requires_lift_review):
+            # Instrument integration never removes a required visual lift review.
             self.review_enabled = True
         self.info.update(
             task_controls=True,
@@ -48,8 +51,7 @@ class Workflow(Station):
             init_token=None,
             review_enabled=self.review_enabled,
             sequence_notice=(
-                "This adapter can lift the mug and hold it for visual review. "
-                "Later tasks require bilateral control and bench sensors."
+                f"Only the mug lift and hold are available. {robot.sequence_block}"
                 if self.execute and robot.bench_port is None and any(t.number > 1 for t in selected)
                 else ""
             ),
@@ -64,6 +66,31 @@ class Workflow(Station):
     def _cancel_check(self):
         if self.cancelled.is_set():
             raise InterruptedError(self.servo_fault or "Session stopped.")
+
+    def _refresh_height(self):
+        """Fit once per challenge on the owner thread, outside the HTTP and servo locks."""
+        with self.lock:
+            if (not self.execute or self.started.is_set() or self.cancelled.is_set()
+                    or self.info["phase"] not in ("idle", "reported", "preview")
+                    or (self._pending_offset_mm is not None and time.monotonic() < self.init_until)):
+                return
+            self.info["init_token"] = None
+            self._pending_offset_mm = None
+        try:
+            if right_pose(self.bridge.telemetry()) != "initial":
+                return
+            offset_mm = float(bench_vision.observe_table(self.robot).offset_m) * 1000
+            check_table_offset(offset_mm)
+        except (RuntimeError, ValueError, OSError) as exc:
+            with self.lock:
+                self._height_issue = f"Table measurement unavailable. {exc}"
+            return
+        with self.lock:
+            if (not self.cancelled.is_set() and not self.started.is_set()
+                    and self.info["phase"] in ("idle", "reported", "preview")):
+                self._pending_offset_mm = offset_mm
+                self._height_issue = ""
+                self.init_until = time.monotonic() + limits.station.plan_ttl_s
 
     def snapshot(self):
         data = super().snapshot()
@@ -82,16 +109,20 @@ class Workflow(Station):
                 block = "Move to the initial pose before starting the sequence."
             elif self.execute and data["pickup_blocks"]:
                 block = data["pickup_blocks"][0]
+            elif self.execute and (self._pending_offset_mm is None or time.monotonic() >= self.init_until):
+                block = self._height_issue or "Measuring the tabletop with D435i and IMU…"
             elif not self.execute and self.machine.current != TASKS[0] and not self.resume:
                 block = "Read-only session. Later tasks require an instrumented control session."
             if block:
                 self.info["init_token"] = None
+                self._pending_offset_mm = None
             elif not self.info["init_token"] or time.monotonic() >= self.init_until:
                 self.info["init_token"] = secrets.token_urlsafe(32)
-                self.init_until = time.monotonic() + limits.station.plan_ttl_s
+                if not self.execute:
+                    self.init_until = time.monotonic() + limits.station.plan_ttl_s
             return dict(data, init_block=block, init_token=self.info["init_token"])
 
-    def command(self, path, challenge=None, *, measured_mm=None):
+    def command(self, path, challenge=None):
         with self.lock:
             if path == "/api/stop":
                 self.info.update(init_token=None, running=False)
@@ -106,6 +137,7 @@ class Workflow(Station):
                 raise RuntimeError("Session already started or closed.")
             if path in self.pose_paths:
                 self.info["init_token"] = None
+                self._pending_offset_mm = None
                 return super().command(path, challenge)
             if path != "/api/init-tasks":
                 raise RuntimeError("Unknown task control.")
@@ -118,9 +150,13 @@ class Workflow(Station):
             if self.info["phase"] not in ("idle", "reported", "preview"):
                 raise RuntimeError("Another action is still running.")
             if self.execute:
+                # Bind this single-use challenge to the initial live measurement.
+                check_table_offset(self._pending_offset_mm)
+                self.initial_table_offset_mm = self._pending_offset_mm
+                self.info["initial_table_offset_mm"] = self.initial_table_offset_mm
                 self.heartbeat_received.clear()
                 self.lease_until = time.monotonic() + limits.station.heartbeat_lease_s
-            self.measured_mm = measured_mm
+            self._pending_offset_mm = None
             self.pose_challenge = None
             self.info.update(
                 task_controls=False,
@@ -162,16 +198,19 @@ class Workflow(Station):
         threading.Thread(target=self._watch_planning, daemon=True).start()
         check_pose(self.bridge.read(), initial_pose=True, check_support=True)
         if self.robot.bench_port is not None:
-            from bench_vision import locate
+            self.robot.bench_port.connect_bench()
+        self.table = bench_vision.observe_table(self.robot)
+        self._verify_height({"table_offset_mm": 1000 * self.table.offset_m})
+        self._check_offset(self.initial_table_offset_mm, 1000 * self.table.offset_m)
+        if self.robot.bench_port is not None:
             from sequence_control import landmarks
 
-            self.robot.bench_port.connect_bench()
             kinds = landmarks(self.machine.selected)
             if kinds:
                 self.event("locating", "Astra is locating the fixed bench landmarks…")
-                self.origins = locate(
+                self.origins = bench_vision.locate(
                     self.robot,
-                    self.bench,
+                    self.table,
                     kinds,
                     self.directory / "bench",
                     self.cancelled,
@@ -179,7 +218,23 @@ class Workflow(Station):
                 )
         self.guard()
 
+    @staticmethod
+    def _check_offset(reference, current):
+        limit = limits.station.offset_drift_mm
+        if abs(reference - current) > limit:
+            raise Blocked(
+                f"Table offset changed from {reference:.2f} to {current:.2f} mm "
+                f"(limits.station.offset_drift_mm = {limit:g} mm)."
+            )
+
     def _begin_stream(self):
+        if self.plan is None and self.robot.bench_port is None:
+            raise Blocked("Bilateral arm control and bench instruments unavailable.")
+        target = self.info["target"] if self.plan is not None else {
+            "table_offset_mm": 1000 * bench_vision.observe_table(self.robot).offset_m
+        }
+        self._verify_height(target)
+        self._check_offset(1000 * self.table.offset_m, target["table_offset_mm"])
         if self.robot.bench_port is not None:
             from sequence_control import Sequence
 
@@ -188,12 +243,8 @@ class Workflow(Station):
             self.guard()
             if self.info["phase"] != "ready" or time.monotonic() >= self.expires:
                 raise Blocked("Pickup plan expired or was not approved.")
-            if self.level_table:
-                check_height(self.info["target"], self.measured_mm)
             self.move()
             return
-        if self.sequence is None:
-            raise Blocked("Bilateral arm control and bench instruments unavailable.")
         # A later start has no earlier finger targets to restore. Require
         # an empty initial posture and independently measured prerequisites.
         self.sequence.baseline = self.bridge.read().pressure.copy()
@@ -243,7 +294,7 @@ class Workflow(Station):
                     raise Blocked("Astra could not confirm the lift.")
             return
         if self.sequence is None:
-            raise Blocked("This I/O adapter lacks bilateral control and bench instruments.")
+            raise Blocked(f"Task {task.number} ({task.title}) blocked. {self.robot.sequence_block}")
         if before:
             self.sequence.begin(task)
         else:
@@ -287,12 +338,47 @@ class Workflow(Station):
         self._cancel_check()
         self.event("holding", f"Task {task.number} complete · {task.title}", progress=1)
 
+    def _inspect_rest_path(self):
+        """Report one geometry check in observation mode. Never retain a plan."""
+        try:
+            state = self.bridge.telemetry()
+        except RuntimeError:
+            return False
+        if (
+            right_pose(state) != "rest"
+            or not self.camera.status().get("has_depth")
+            or max(abs(state.dq[12:36])) > limits.posture.upper_body_speed_rad_s
+        ):
+            return False
+        try:
+            preflight_pose(self, state, "initial", self._cancel_check)
+            result = "No modeled obstruction in this sample. This does not authorize motion."
+        except InterruptedError:
+            raise
+        except (ValueError, RuntimeError, OSError) as exc:
+            result = str(exc)
+        with self.lock:
+            if not self.started.is_set() and not self.cancelled.is_set():
+                self.event("idle", f"Read-only arm path check. {result}")
+        return True
+
     def _operate(self):
+        inspect_path = (
+            not self.execute
+            and not self.poses_enabled
+            and not self.resume
+            and self.machine.current == TASKS[0]
+            and self.bench is not None
+        )
         while not self.started.is_set():
             self.process()
             self._cancel_check()
             if self.info["phase"] in ("stopped", "unconfirmed", "rejected", "error"):
                 raise Blocked(self.info["message"])
+            if self.execute:
+                self._refresh_height()
+            if inspect_path and not self.started.is_set():
+                inspect_path = not self._inspect_rest_path()
         self._prepare()
         if not self.execute:
             return
@@ -343,7 +429,11 @@ class Workflow(Station):
                 if not self.confirm_latch():
                     self.event("stopped", "Stop not confirmed. Use the physical emergency stop.")
                 elif self.info["phase"] == "stopped":
-                    self.event("stopped", f"{self.info['message']} Stop confirmed.")
+                    # Keep the cause in the report without printing the whole fault twice.
+                    reason = self.info["message"]
+                    self.event("stopped", "Stop confirmed.")
+                    with self.lock:
+                        self.info["message"] = f"{reason}\nStop confirmed."
             with self.lock:
                 report = self.snapshot()
                 report["supervised"] = self.supervised
@@ -357,7 +447,9 @@ class Workflow(Station):
 def run(options, selected):
     """Prepare a single adapter. No checkpoint, skipped task or UI can grant a motor lease."""
     execute = execution_enabled(options, selected)
-    args = robot_io.settings(options, execute=bool(execute))
+    args = robot_io.settings(
+        options, execute=bool(execute), needs_sequence=any(task.number > 1 for task in selected)
+    )
     directory = Path("runs") / f"{args.backend}-coffee-{time.time_ns()}"
     directory.mkdir(parents=True, mode=0o700)
     print(f"Logs: {directory}", flush=True)

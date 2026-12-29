@@ -249,9 +249,31 @@ def test_deadman_release_stops_before_next_target(plan, bridge):
 
 def test_base_motion_stops_run(plan, bridge):
     bridge.issue = "base"
-    with pytest.raises(RuntimeError, match="waist"):
+    with pytest.raises(RuntimeError, match="Base or waist moved during pickup") as error:
         run_trial(plan, bridge, lambda: None, bridge.report)
+    assert "limits.motion.waist_drift_rad | waist yaw (SDK 12)" in str(error.value)
+    assert "drift 0.050000 rad > 0.035 rad" in str(error.value)
+    assert "excess 0.015 rad" in str(error.value)
     assert len(bridge.sent) == 1
+
+
+def test_clearance_stop_reports_the_active_step_before_another_send(plan, bridge, monkeypatch):
+    original = plan.check_geometry
+    count_at_failure = None
+
+    def measured(q, clearance):
+        nonlocal count_at_failure
+        if bridge.reports and bridge.reports[-1]["step"] == plan.segments[2].label:
+            count_at_failure = len(bridge.sent)
+            raise motion.ClearanceError("Insufficient clearance between two links.")
+        original(q, clearance)
+
+    monkeypatch.setattr(plan, "check_geometry", measured)
+    with pytest.raises(motion.ClearanceError) as rejected:
+        run_trial(plan, bridge, lambda: None, bridge.report)
+    assert "Pickup step 3/6 (Position the fingers around the mug)" in str(rejected.value)
+    assert "s into segment.\nInsufficient clearance" in str(rejected.value)
+    assert len(bridge.sent) == count_at_failure
 
 
 @pytest.mark.parametrize("issue", ["moved", "pressure missing", "closed", "waist", "moving"])

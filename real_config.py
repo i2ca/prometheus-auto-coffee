@@ -42,6 +42,29 @@ def trial_bench():
     return bench
 
 
+def instrument_source(host):
+    """Read the optional commissioning record for this physical installation."""
+    path = LOCAL_CONFIG / "bench-io.json"
+    if not path.exists():
+        return None
+    from real_bench import validate_source
+
+    profile = json.loads(path.read_text(encoding="utf-8"))
+    expected = {
+        "schema": "prometheus-station-io/1",
+        "robot_host": host,
+        "head_serial": "327122071538",
+        "passive_joint": 20,
+        "left_dex3_hold_verified": True,
+        "bench_instruments_verified": True,
+        "sequence_validated_on_hardware": True,
+    }
+    if (not isinstance(profile, dict) or set(profile) != set(expected) | {"source"}
+            or any(type(profile[k]) is not type(v) or profile[k] != v for k, v in expected.items())):
+        raise ValueError("Missing or mismatched commissioning record for physical bench I/O")
+    return validate_source(profile["source"])
+
+
 def validate_trial_profile(bench, hand, camera, *, serial, mount_source):
     """Tie the threshold and camera provenance to the selected station fixture."""
     if (not isinstance(hand, dict) or not bench.prometheus_mug

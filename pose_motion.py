@@ -11,8 +11,9 @@ from scipy.optimize import least_squares
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
+from arm_geometry import ArmGeometry
 from engine import ARM, HAND, OPEN, min_jerk, mj
-from mug_depth import _depth_mm
+from mug_depth import _depth_mm, estimate_support_plane
 from real_motion import (
     INITIAL_LEFT,
     INITIAL_RIGHT,
@@ -66,36 +67,17 @@ class PosePlan:
     def __init__(self, state, destination, bench):
         if destination not in ("initial", "rest"):
             raise ValueError("Unknown arm posture")
-        if bench is None or not np.isfinite(bench.table_z_m):
-            raise ValueError("Posture control needs a measured bench height.")
+        if bench is None:
+            raise ValueError("Posture control needs a bench profile.")
         self.start = state
         self.destination = destination
         self.model = arm_kinematics()
+        self.geometry = ArmGeometry(self.model, tuple(ARM))
         m, d = self.model.m, self.model.d
         self.pelvis = m.body("pelvis").pos.copy()
         self.table = m.geom("tampo").id
-        # Cover the blind strip near the body and both lateral sweeps.
-        # Keep the nearest face 120 mm ahead of the pelvis. The operator
-        # verifies this clearance independently, including outside the FOV.
-        m.geom_size[self.table, :2] = [0.45, 0.80]
-        up = Rotation.from_euler("xy", state.rpy[:2]).as_matrix()[2]
-        rot = Rotation.align_vectors(up[None], np.array([[0.0, 0.0, 1.0]]))[0]
-        m.body("mesa").quat[:] = np.roll(rot.as_quat(), 1)
-        top = self.pelvis + [0, 0, bench.table_z_m]
-        m.body("mesa").pos[:] = top + rot.apply([0.57, 0, -m.geom_size[self.table, 2]])
-        mj.mj_setConst(m, d)
-        prefixes = tuple(
-            f"{side}_{part}" for side in ARM for part in ("shoulder", "elbow", "wrist", "hand")
-        )
-        self.geoms = np.array(
-            [
-                i
-                for i, b in enumerate(m.geom_bodyid)
-                if m.geom_contype[i] and m.body(b).name.startswith(prefixes)
-            ]
-        )
-        self.arm_set = set(self.geoms)
-        self.robot = set(np.flatnonzero(m.body_rootid[m.geom_bodyid] == m.body("pelvis").id))
+        self._correction = None
+        self.geoms = self.geometry.geoms
         self.obstacles = None
         self._position(state.q)
         passive = state.q[20]
@@ -160,10 +142,30 @@ class PosePlan:
 
         return np.stack([center(side) for side in ARM])
 
+    def _fit_table(self, state, frame, camera):
+        """Anchor the conservative tabletop to the observed plane in pelvis coordinates."""
+        surface = estimate_support_plane(frame, camera, state.rpy)
+        up = np.asarray(surface["up"])
+        top = self.pelvis + [0, 0, surface["origin_z_m"]]
+        rot = Rotation.align_vectors(up[None], np.array([[0.0, 0.0, 1.0]]))[0]
+        m = self.model.m
+        # Cover the blind strip and both lateral sweeps. The operator verifies
+        # the 120 mm edge clearance independently, including outside the FOV.
+        m.geom_size[self.table, :2] = [0.45, 0.80]
+        m.body("mesa").quat[:] = np.roll(rot.as_quat(), 1)
+        m.body("mesa").pos[:] = top + rot.apply([0.57, 0, -m.geom_size[self.table, 2]])
+        mj.mj_setConst(m, self.model.d)
+        self._correction = np.asarray(surface["correction"])
+
     def observe(self, state, frame, camera):
         """Retain measured obstacle surfaces outside the robot's own silhouette."""
+        self.obstacles = None
         if camera.nominal_mount:
             raise ValueError("A measured D435i mount is required for posture control.")
+        # Fit only during preflight. The servo refreshes obstacle measurements
+        # against the same plane that passed the full trajectory check.
+        if self._correction is None:
+            self._fit_table(state, frame, camera)
         depth = _depth_mm(frame.depth_png)[::4, ::4]
         near, far = limits.depth.range_mm
         v, u = np.nonzero((depth > near) & (depth < far))
@@ -171,8 +173,16 @@ class PosePlan:
         rays = np.column_stack(
             ((4 * u - k["cx"]) / k["fx"], (4 * v - k["cy"]) / k["fy"], np.ones_like(u))
         )
-        xyz = (rays * (depth[v, u, None] / 1000)) @ camera.rotation.T + camera.position
-        xyz = xyz[(xyz[:, 0] > 0) & (xyz[:, 0] < 1) & (abs(xyz[:, 1]) < 0.8)]
+        offsets = (rays * (depth[v, u, None] / 1000)) @ camera.rotation.T
+
+        # Rotate about the camera center. Keep the original observations too
+        # so leveling the table can never move a measured obstacle out of the way.
+        def workspace(points):
+            xyz = points + camera.position
+            return xyz[(xyz[:, 0] > 0) & (xyz[:, 0] < 1) & (abs(xyz[:, 1]) < 0.8)]
+
+        raw = workspace(offsets)
+        xyz = np.vstack((raw, workspace(offsets @ self._correction.T)))
         xyz += self.pelvis
         self._position(state.q)
         tree = cKDTree(xyz)
@@ -180,7 +190,7 @@ class PosePlan:
         visible = np.ones(len(xyz), bool)
         for ids in tree.query_ball_point(centers, radii + limits.workspace.planned_clearance_m):
             visible[ids] = False
-        if not visible.any():
+        if not visible[:len(raw)].any() or not visible[len(raw):].any():
             raise ValueError("No usable work surface depth for arm clearance.")
         self.obstacles = cKDTree(xyz[visible])
 
@@ -188,22 +198,13 @@ class PosePlan:
         model = self.model
         return model.d.geom_xpos[self.geoms], model.m.geom_rbound[self.geoms]
 
-    def check(self, q, margin):
+    def check(self, q, margin, *, planning=False):
         """Check actual arm collision shapes against the table and the robot."""
         self._position(q)
-        m, d = self.model.m, self.model.d
-        for i, j in d.contact.geom:
-            if (i in self.arm_set and j in self.robot) or (j in self.arm_set and i in self.robot):
-                raise ValueError("Self-contact in the arm transition.")
-        for i in self.geoms:
-            gap = mj.mj_geomDistance(m, d, i, self.table, margin + 0.01, None)
-            if gap < margin:
-                name = m.body(m.geom_bodyid[i]).name
-                raise ValueError(
-                    f"Insufficient clearance to table for {name} ({gap * 1000:.1f} mm)."
-                )
-        if self.obstacles is None:
+        self.geometry.check(self.model.d, margin, planning=planning)
+        if self._correction is None or self.obstacles is None:
             raise ValueError("Missing depth observation for arm clearance.")
+        m = self.model.m
         centers, radii = self._spheres()
         gaps = self.obstacles.query(centers)[0] - radii
         if gaps.min() < margin:
@@ -217,7 +218,13 @@ class PosePlan:
             for t in np.linspace(0, leg.duration, int(np.ceil(leg.duration / PERIOD)) + 1):
                 guard()
                 q[ARMS] = leg.target(t)
-                self.check(q, limits.workspace.planned_clearance_m)
+                try:
+                    self.check(q, limits.workspace.preflight_clearance_m, planning=True)
+                except ValueError as exc:
+                    where = f"{leg.label}, {t:.2f} s into segment"
+                    if leg is self.legs[0] and t == 0:
+                        where = "measured start"
+                    raise ValueError(f"Arm preflight ({where}). {exc}") from exc
 
     def gravity(self, state, target):
         return arm_gravity(self.model, state, target[:7], target[7:])

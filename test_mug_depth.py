@@ -1,4 +1,4 @@
-"""Synthetic optical-depth fixtures for the read-only cylinder diagnostic."""
+"""Synthetic optical-depth fixtures for tabletop and cylinder fitting."""
 
 import base64
 import io
@@ -10,9 +10,12 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from mug_depth import _circle, depth_rim
+from mug_depth import (
+    WallFitError, _check_wall_fit, _circle, depth_rim, estimate_support_plane, estimate_table, level_rim,
+)
 from real_camera import Frame
 from real_projection import D435iCamera
+from robot_limits import session_limits
 
 
 def png(array):
@@ -48,15 +51,93 @@ def cylinder():
     return frame, camera, bench, camera.project(center, 0.08), depth, world_z
 
 
+def test_plane_before_and_after_mug_localization_uses_depth_and_imu(cylinder):
+    frame, camera, bench, uv, depth, _ = cylinder
+    # Fill the background with optical-axis distances to a horizontal plane.
+    # Simulate a small discrepancy between the camera mount and IMU pitch.
+    rows = np.arange(360)[:, None]
+    ray_z = -0.6 * (rows - 184) / 448 - 0.8
+    distance = (bench.table_z_m - camera.position[2]) / ray_z
+    depth = np.where(depth, depth, np.rint(distance * 1000)).astype(np.uint16)
+    frame = replace(frame, depth_png=png(depth))
+    pitch = 0.035
+    attitude = [0, pitch, 0]
+    up = np.array([-np.sin(pitch), 0, np.cos(pitch)])
+    offset = up @ camera.position + bench.table_z_m - camera.position[2]
+    before = estimate_support_plane(frame, camera, attitude)
+    surface = estimate_table(frame, camera, uv, bench.mug_height_m, attitude)
+    for fit in (before, surface):
+        assert fit["offset_m"] == pytest.approx(offset, abs=0.0001)
+        assert fit["tilt_difference_deg"] == pytest.approx(np.degrees(pitch), abs=0.02)
+    assert surface["z_m"] == pytest.approx(bench.table_z_m, abs=0.0001)
+    rim, local_z = level_rim(surface, camera, uv, bench.mug_height_m)
+    assert up @ rim == pytest.approx(offset + bench.mug_height_m, abs=0.0001)
+    assert up @ [*rim[:2], local_z] == pytest.approx(offset, abs=0.0001)
+    assert abs(local_z - surface["z_m"]) > 0.005
+
+
+@pytest.mark.parametrize("attitude", [None, [0, 0], [0, np.nan, 0], [0, 0.3, 0]])
+def test_no_plane_without_valid_imu(cylinder, attitude):
+    frame, camera, bench, uv, *_ = cylinder
+    with pytest.raises(ValueError, match="IMU|tilt"):
+        estimate_support_plane(frame, camera, attitude)
+    with pytest.raises(ValueError, match="IMU|tilt"):
+        estimate_table(frame, camera, uv, bench.mug_height_m, attitude)
+
+
 def test_depth_fit_with_padding_quantization_and_dropouts(cylinder):
     frame, camera, bench, uv, depth, _ = cylinder
     depth[::5] = 0
     depth[::11, ::3] = 1800
-    result = depth_rim(replace(frame, depth_png=png(depth)), camera, bench, uv + [5., -3.])
+    diagnostics = {}
+    result = depth_rim(replace(frame, depth_png=png(depth)), camera, bench, uv + [5., -3.],
+                       diagnostics=diagnostics)
     np.testing.assert_allclose(result["xyz_m"], [0.31, -0.16, 0.08], atol=0.001)
     assert result["samples"] >= 48 and result["arc_deg"] >= 60
     assert result["residual_mm"] < 1
+    fit = diagnostics["wall_fit"]
+    assert fit["arc_deg"] == result["arc_deg"] and fit["residual_mm"] == result["residual_mm"]
+    assert len(fit["samples_per_bin"]) == 18 and fit["failed_limits"] == []
+    coverage = diagnostics["wall_coverage"]
+    assert sum(coverage["samples_per_band"]) == result["samples"] == coverage["samples"]
+    assert min(coverage["samples_per_band"]) >= coverage["min_samples_per_band"]
+    json.dumps(diagnostics, allow_nan=False)
     json.dumps(result, allow_nan=False)
+
+
+@pytest.mark.parametrize("changes", [
+    {"min_arc_deg": 75.0},
+    {"min_occupied_bins": 9},
+    {"max_rms_mm": 1.0},
+    {"min_arc_deg": 75.0, "min_occupied_bins": 9, "max_rms_mm": 1.0},
+])
+def test_wall_rejection_reports_all_and_only_failed_limits(changes):
+    # Eight 10-degree sectors, each with exactly three inliers.
+    angles = np.repeat(np.arange(-35., 36., 10.), 3)
+    errors = np.full(len(angles), 0.0015)
+    diagnostic = {}
+    with session_limits({"depth": changes}), pytest.raises(WallFitError) as rejected:
+        _check_wall_fit(angles, errors, diagnostic)
+    fit = diagnostic["wall_fit"]
+    assert fit == rejected.value.fit
+    assert fit["failed_limits"] == [f"limits.depth.{key}" for key in changes]
+    assert fit["arc_deg"] == 70 and fit["occupied_bins"] == 8
+    assert fit["residual_mm"] == pytest.approx(1.5)
+    assert sum(fit["samples_per_bin"]) == len(angles)
+    for key in ("min_arc_deg", "min_occupied_bins", "max_rms_mm"):
+        assert (f"limits.depth.{key}" in str(rejected.value)) == (key in changes)
+    json.dumps(diagnostic, allow_nan=False)
+
+
+def test_wall_thresholds_are_inclusive_and_rechecks_report_sparse_bins():
+    angles = np.repeat(np.arange(-35., 36., 10.), 3)
+    errors = np.full(len(angles), 0.002)
+    with session_limits({"depth": {"min_arc_deg": 70.0, "min_occupied_bins": 8}}):
+        assert _check_wall_fit(angles, errors, None) == pytest.approx((70, 2))
+    with session_limits({"depth": {"min_samples_per_bin": 4}}), pytest.raises(WallFitError) as issue:
+        _check_wall_fit(angles, errors, None)
+    assert "0/18 occupied sectors" in str(issue.value)
+    assert "limits.depth.min_samples_per_bin = 4" in str(issue.value)
 
 
 @pytest.mark.parametrize("problem", ["missing", "invalid", "8bit", "padded", "empty", "band", "arc"])
@@ -71,8 +152,15 @@ def test_reject_invalid_depth_or_sparse_walls(cylinder, problem):
         "band": png(np.where(np.abs(height - 0.035) < 0.009, depth, 0)),
         "arc": png(np.where(np.abs(np.arange(640) - uv[0]) < 5, depth, 0)),
     }[problem]
-    with pytest.raises(ValueError):
-        depth_rim(replace(frame, depth_png=payload), camera, bench, uv)
+    diagnostics = {}
+    with pytest.raises(ValueError) as error:
+        depth_rim(replace(frame, depth_png=payload), camera, bench, uv, diagnostics=diagnostics)
+    if problem == "band":
+        coverage = diagnostics["wall_coverage"]
+        low, middle, high = coverage["samples_per_band"]
+        assert low == high == 0 and middle >= coverage["min_samples"]
+        assert "bottom to top" in str(error.value)
+        json.dumps(diagnostics, allow_nan=False)
 
 
 def test_reject_bad_target_or_calibration(cylinder):

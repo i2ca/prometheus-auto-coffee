@@ -107,17 +107,25 @@ def selection(opts):
 
 def show(opts, selected):
     print(device_label(opts))
+    instrumented = supports_bench(opts) if opts["execute"] and not opts["resume"] else False
     for t in TASKS:
         status = "skipped"
         if t in selected:
             status = "read only"
             if opts["execute"] and not opts["resume"]:
-                status = "Astra" if t.number == 1 or supports_bench(opts) else "I/O unavailable"
+                status = "Astra" if t.number == 1 or instrumented else "I/O unavailable"
+                if t.number > 1 and instrumented and opts["real_robot"]:
+                    status = "I/O check required"
             elif t.number == 1:
                 status = "arm poses and preview" if opts["enable-poses"] else "plan only"
         print(f"{t.number}  {t.id:24} {status:21} {t.title}")
     if selected:
         print("Required start:", selected[0].requirement)
+        if (opts["execute"] and not opts["resume"] and not instrumented
+                and any(task.number > 1 for task in selected)):
+            print("Tasks 2–9 require verified bilateral control and bench measurements.")
+            if selected[0].number == 1:
+                print("After the lift the robot will hold the mug until Stop. Stopping can release it.")
         if not opts["real_robot"] and not opts["resume"]:
             if opts["scene"]["preboiled-kettle"]:
                 print("Simulation: freshly boiled water at Init tasks. Normal cooling follows.")

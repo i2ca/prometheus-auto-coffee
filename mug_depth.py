@@ -1,5 +1,7 @@
-"""Read-only D435i cylinder diagnostic. The publisher can repeat a depth PNG
-with a new RGB timestamp, so this cannot establish synchronization or authorize motion.
+"""Estimate the tabletop and mug geometry from calibrated D435i depth and IMU.
+
+The publisher can repeat a depth PNG with a new RGB timestamp. A single fit
+cannot establish synchronization or authorize motion.
 """
 
 import base64
@@ -112,17 +114,21 @@ def _cloud(frame, camera):
     return rows, cols, xyz @ camera.rotation.T + camera.position
 
 
-def estimate_table(frame, camera, uv, height, rpy):
-    """Fit Z = ax + by + c, intersect the rim ray and check nearby support."""
+def _fit_table(xyz, camera, rpy):
+    """Fit the dominant depth plane, then align its normal with IMU vertical."""
     table = cfg.table_fit
-    rows, cols, xyz = _cloud(frame, camera)
+    attitude = np.asarray(rpy, dtype=float)
+    if attitude.shape != (3,) or not np.isfinite(attitude).all():
+        raise ValueError("Table estimation requires a valid IMU orientation")
+    roll, pitch = attitude[:2]
+    up = np.array([-np.sin(pitch), np.cos(pitch)*np.sin(roll), np.cos(pitch)*np.cos(roll)])
+    if up[2] < max(table.min_up_z, cfg.workspace.min_table_normal_z):
+        raise ValueError("Table normal outside the modeled tilt range")
     x, y, z = xyz.T
     x_min, x_max = table.x_range_m
     z_min, z_max = table.z_range_m
-    outside = np.hypot(cols - uv[0], rows + D435I_PADDING - uv[1]) > table.exclude_radius_px
     points = xyz[
-        outside
-        & (x > x_min)
+        (x > x_min)
         & (x < x_max)
         & (abs(y) < table.max_abs_y_m)
         & (z > z_min)
@@ -150,6 +156,107 @@ def estimate_table(frame, camera, uv, height, rpy):
         if rank < 3 or np.linalg.norm(plane[:2]) > table.max_slope:
             raise ValueError("Unreliable tabletop slope")
     normal = np.r_[-plane[:2], 1.]
+    unit = normal / np.linalg.norm(normal)
+    angle = np.arccos(np.clip(unit @ up, -1., 1.))
+    # Rotate about the optical center, preserving the measured normal distance.
+    correction = Rotation.align_vectors(up[None, :], unit[None, :])[0].as_matrix()
+    distance = (plane[2] - normal @ camera.position) / np.linalg.norm(normal)
+    offset = up @ camera.position + distance
+    if not np.isfinite(offset) or not distance < 0:
+        raise ValueError("Invalid camera-to-table distance")
+    return dict(
+        plane=plane.tolist(), correction=correction.tolist(), up=up.tolist(),
+        distance_m=float(distance), offset_m=float(offset),
+        tilt_difference_deg=float(np.degrees(angle)), coverage=float(keep.mean()),
+        median_error_mm=float(1000 * np.median(abs(a[keep] @ plane - b[keep]))),
+    )
+
+
+def table_height(surface, xy):
+    """Pelvis-frame Z on the IMU-aligned plane at a given horizontal location."""
+    up = np.asarray(surface["up"])
+    z = (surface["offset_m"] - up[:2] @ xy) / up[2]
+    low, high = cfg.workspace.level_table_z_m
+    if not low <= z <= high:
+        raise ValueError("Estimated table outside the modeled height range")
+    return float(z)
+
+
+def estimate_support_plane(frame, camera, rpy):
+    """Estimate the table before a mug has been localized, without a height prior."""
+    _, _, xyz = _cloud(frame, camera)
+    surface = _fit_table(xyz, camera, rpy)
+    surface["origin_z_m"] = table_height(surface, (0., 0.))
+    return surface
+
+
+def observe_mug_height(frame, camera, rpy, rim_seed, bench):
+    """Estimate visible mug height from a new exposure, off the servo thread.
+
+    The earlier rim is a horizontal search seed only. Estimate the top edge
+    sector by sector to avoid treating a few high returns as the top of the
+    mug. This diagnostic cannot establish load or authorize finger release.
+    """
+    _, _, cloud = _cloud(frame, camera)
+    surface = _fit_table(cloud, camera, rpy)
+    table_height(surface, (0., 0.))
+    basis = Rotation.align_vectors([surface["up"]], [[0., 0., 1.]])[0].as_matrix()
+    camera_center = camera.position @ basis
+    xyz = (cloud - camera.position) @ np.asarray(surface["correction"]).T @ basis + camera_center
+    xyz[:, 2] -= surface["offset_m"]
+    seed = (np.asarray(rim_seed) @ basis)[:2]
+    depth = cfg.depth
+    radius, height = bench.mug_diameter_m / 2, bench.mug_height_m
+    xy = xyz[:, :2]
+    keep = (
+        (xyz[:, 2] > cfg.table_fit.support_tolerance_m)
+        & (np.abs(np.linalg.norm(xy - seed, axis=1) - radius) < depth.seed_wall_tolerance_m)
+        & (np.sum((xy - seed) * (camera_center[:2] - xy), axis=1) > 0)
+    )
+    points = xyz[keep]
+    if len(points) < depth.min_samples:
+        raise ValueError("Insufficient visible mug wall")
+    center = _circle(points[:, :2], seed, radius)
+    offsets = points[:, :2] - center
+    residual = np.linalg.norm(offsets, axis=1) - radius
+    valid = np.abs(residual) < depth.inlier_tolerance_m
+    if valid.sum() < depth.min_samples or valid.mean() < depth.min_inlier_fraction:
+        raise ValueError("Unreliable visible mug cylinder")
+    bearing = np.arctan2(*(camera_center[:2] - center)[::-1])
+    angle = np.arctan2(*offsets[valid].T[::-1]) - bearing
+    angles = np.degrees(np.angle(np.exp(1j * angle)))
+    _check_wall_fit(angles, residual[valid], None)
+    heights = points[valid, 2]
+    bins = np.floor((angles + 90) / 10).astype(int)
+    tops = []
+    for sector in range(18):
+        samples = heights[bins == sector]
+        if len(samples) >= depth.min_samples_per_bin:
+            tops.append(np.percentile(samples, 98))
+    if not tops or len(tops) < depth.min_occupied_bins:
+        raise ValueError("Too few visible mug rim sectors")
+    top = float(np.median(tops))
+    if np.count_nonzero(abs(np.asarray(tops) - top) <= depth.fit_tolerance_m) < depth.min_occupied_bins:
+        raise ValueError("Mug rim height is inconsistent across sectors")
+    bands = np.histogram((heights - top + height) / height, bins=depth.height_bands)[0]
+    if min(bands) < depth.min_samples_per_band:
+        raise ValueError("Too little visible wall below the mug rim")
+    return dict(
+        timestamp=frame.timestamp, center_xy_mm=(1000 * center).round(2).tolist(),
+        rim_above_table_mm=round(1000 * top, 2),
+        estimated_base_above_table_mm=round(1000 * (top - height), 2),
+        visible_sectors=len(tops),
+    )
+
+
+def estimate_table(frame, camera, uv, height, rpy):
+    """Exclude the mug from the fit, then check support around its projected rim."""
+    table = cfg.table_fit
+    rows, cols, xyz = _cloud(frame, camera)
+    outside = np.hypot(cols - uv[0], rows + D435I_PADDING - uv[1]) > table.exclude_radius_px
+    surface = _fit_table(xyz[outside], camera, rpy)
+    plane = np.asarray(surface["plane"])
+    normal = np.r_[-plane[:2], 1.]
     ray = camera.rotation @ np.linalg.solve(camera.K, np.r_[uv, 1.])
     if normal @ ray >= -table.min_ray_descent:
         raise ValueError("Unreliable table intersection")
@@ -164,17 +271,7 @@ def estimate_table(frame, camera, uv, height, rpy):
     sectors = np.unique(np.floor(np.arctan2(offsets[:, 1], offsets[:, 0]) * 8 / np.pi) % 16)
     if len(sectors) < table.min_support_sectors:
         raise ValueError("Table support covers too little of the mug perimeter")
-    roll, pitch = rpy[:2]
-    up = np.array([-np.sin(pitch), np.cos(pitch)*np.sin(roll), np.cos(pitch)*np.cos(roll)])
-    unit = normal / np.linalg.norm(normal)
-    angle = np.arccos(np.clip(unit @ up, -1., 1.))
-    # Minimum rotation about the optical center. A level table cannot determine yaw.
-    correction = Rotation.align_vectors(up[None, :], unit[None, :])[0].as_matrix()
-    distance = (plane[2] - normal @ camera.position) / np.linalg.norm(normal)
-    return dict(z_m=float(rim[2] - height), plane=plane.tolist(),
-                correction=correction.tolist(), up=up.tolist(), distance_m=float(distance),
-                tilt_difference_deg=float(np.degrees(angle)), sectors=int(len(sectors)),
-                coverage=float(keep.mean()), median_error_mm=float(1000*np.median(abs(a[keep] @ plane - b[keep]))))
+    return dict(surface, z_m=float(rim[2] - height), sectors=int(len(sectors)))
 
 
 def level_rim(surface, camera, uv, height):
@@ -189,7 +286,53 @@ def level_rim(surface, camera, uv, height):
     ):
         raise ValueError("Invalid level-table projection")
     xyz = camera.position + ray * ((surface["distance_m"] + height) / (up @ ray))
-    return xyz, float(xyz[2] - height / up[2])
+    return xyz, table_height(surface, xyz[:2])
+
+
+class WallFitError(ValueError):
+    """Retain the rejected depth sample's metrics, including on a later recheck."""
+
+    def __init__(self, fit, failures):
+        self.fit = fit
+        lines = [f"  limits.depth.{key} | {detail}" for key, detail in failures.items()]
+        super().__init__("D435i side-wall fit rejected.\n" + "\n".join(lines))
+
+
+def _check_wall_fit(angles, residual, diagnostics):
+    """Check angular support and radial error independently before returning a center."""
+    depth = cfg.depth
+    arc = float(np.diff(np.percentile(angles, [5, 95]))[0])
+    counts, edges = np.histogram(angles, bins=np.arange(-90, 91, 10))
+    occupied = int(np.count_nonzero(counts >= depth.min_samples_per_bin))
+    rms = float(np.sqrt(np.mean(residual ** 2)) * 1000)
+    failures = {}
+    if arc < depth.min_arc_deg:
+        failures["min_arc_deg"] = (
+            f"arc {arc:.6g}° < {depth.min_arc_deg:g}° | short by {depth.min_arc_deg - arc:.6g}°."
+        )
+    if occupied < depth.min_occupied_bins:
+        failures["min_occupied_bins"] = (
+            f"{occupied}/{len(counts)} occupied sectors, minimum {depth.min_occupied_bins} "
+            f"(10° each, limits.depth.min_samples_per_bin = {depth.min_samples_per_bin})."
+        )
+    if rms > depth.max_rms_mm:
+        failures["max_rms_mm"] = (
+            f"wall RMS {rms:.6g} mm > {depth.max_rms_mm:g} mm | excess {rms - depth.max_rms_mm:.6g} mm."
+        )
+    if diagnostics is not None or failures:
+        fit = dict(
+            arc_deg=arc, min_arc_deg=depth.min_arc_deg,
+            bin_edges_deg=edges.tolist(), samples_per_bin=counts.tolist(),
+            min_samples_per_bin=depth.min_samples_per_bin,
+            occupied_bins=occupied, min_occupied_bins=depth.min_occupied_bins,
+            residual_mm=rms, max_rms_mm=depth.max_rms_mm,
+            failed_limits=[f"limits.depth.{key}" for key in failures],
+        )
+        if diagnostics is not None:
+            diagnostics["wall_fit"] = fit
+        if failures:
+            raise WallFitError(fit, failures)
+    return arc, rms
 
 
 def depth_rim(frame, camera, bench, uv, *, diagnostics=None, rpy=None):
@@ -237,20 +380,32 @@ def depth_rim(frame, camera, bench, uv, *, diagnostics=None, rpy=None):
     inward = np.sum(delta * (camera.position[:2] - xy), axis=1) > 0
     valid = (np.abs(residual) < depth.inlier_tolerance_m) & inward
     bands = np.histogram(level[valid], bins=depth.height_bands)[0]
-    if (
-        valid.sum() < depth.min_samples
-        or valid.mean() < depth.min_inlier_fraction
-        or bands.min() < depth.min_samples_per_band
-    ):
-        raise ValueError("Insufficient D435i side-wall coverage across heights")
+    samples = int(valid.sum())
+    fraction = float(valid.mean())
+    if diagnostics is not None:
+        diagnostics["wall_coverage"] = dict(
+            candidates=len(valid), samples=samples, min_samples=depth.min_samples,
+            inlier_fraction=fraction, min_inlier_fraction=depth.min_inlier_fraction,
+            band_edges_mm=[1000 * (table + height * edge) for edge in depth.height_bands],
+            samples_per_band=bands.tolist(), min_samples_per_band=depth.min_samples_per_band,
+        )
+    failures = []
+    if samples < depth.min_samples:
+        failures.append(f"{samples} valid points (minimum {depth.min_samples})")
+    if fraction < depth.min_inlier_fraction:
+        failures.append(f"{fraction:.1%} valid points (minimum {depth.min_inlier_fraction:.1%})")
+    if bands.min() < depth.min_samples_per_band:
+        failures.append(
+            f"Valid points per band from bottom to top {bands.tolist()} "
+            f"(minimum {depth.min_samples_per_band} each)"
+        )
+    if failures:
+        details = ". ".join(failures)
+        raise ValueError(f"Insufficient D435i side-wall coverage across heights. {details}.")
     # Front-facing angles relative to the viewing direction avoid the ±π seam.
     a = np.arctan2(*delta[valid].T[::-1])
     bearing = np.arctan2(*(camera.position[:2] - center)[::-1])
     angles = np.degrees(np.angle(np.exp(1j * (a - bearing))))
-    arc = float(np.diff(np.percentile(angles, [5, 95]))[0])
-    occupied = np.histogram(angles, bins=np.arange(-90, 91, 10))[0] >= depth.min_samples_per_bin
-    rms = float(np.sqrt(np.mean(residual[valid] ** 2)) * 1000)
-    if arc < depth.min_arc_deg or occupied.sum() < depth.min_occupied_bins or rms > depth.max_rms_mm:
-        raise ValueError("Weak D435i arc or excessive side-wall residual")
-    return dict(xyz_m=[*center.tolist(), float(top)], samples=int(valid.sum()),
+    arc, rms = _check_wall_fit(angles, residual[valid], diagnostics)
+    return dict(xyz_m=[*center.tolist(), float(top)], samples=samples,
                 residual_mm=rms, arc_deg=arc)

@@ -43,7 +43,7 @@ SECTIONS = {
         "front-camera": True,
         "startup-timeout-s": 300,
     },
-    "supervision": {"guide": False, "review": False, "level-table": False},
+    "supervision": {"guide": False, "review": False, "level-table": True},
     "locate": {"image": None, "only": None},
     "watch": {"stage": 0, "verify": False},
     "verify": {"folder": "demo"},
@@ -216,7 +216,7 @@ def resolve(command, data, argv):
             parser.error("--only-task excludes individual task switches")
         data["tasks"] = {task: task == name for task in KEYS}
     if cli.get("execute") is False:
-        data["supervision"] = dict.fromkeys(SECTIONS["supervision"], False)
+        data["supervision"] = SECTIONS["supervision"].copy()
     for section in groups:
         for key in SECTIONS[section]:
             if key in cli:
@@ -230,6 +230,8 @@ def resolve(command, data, argv):
     validate(data)
     if data["enable-poses"] and data["execute"]:
         parser.error("--enable-poses excludes --execute")
-    if any(data["supervision"].values()) and not data["execute"]:
-        parser.error("--guide, --review and --level-table require --execute")
+    # Accept old profiles and flags, but never let them select a fixed table.
+    data["supervision"]["level-table"] = True
+    if not data["execute"] and any(data["supervision"][k] for k in ("guide", "review")):
+        parser.error("--guide and --review require --execute")
     return data

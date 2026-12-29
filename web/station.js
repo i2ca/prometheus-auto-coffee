@@ -31,7 +31,6 @@ const tones = {
   error: "bad", stopped: "bad", rejected: "bad", unconfirmed: "bad", failed: "bad",
 };
 const firstTask = data => data.current === data.tasks[0]?.id;
-const requiresHeight = data => data.mode === "execute" && data.level_table;
 
 let state = null;
 let stateAt = -Infinity;
@@ -229,36 +228,48 @@ function updateReadings(data) {
   const depth = showingMug ? data.depth_check : null;
   el("depth-check").hidden = !depth;
   if (depth) {
-    const offset = Number.isFinite(depth.delta_mm) ?
-      " · XY difference from RGB " + depth.delta_mm.toFixed(1) + " mm (limit " + depth.limit_mm + " mm)" : "";
-    const nearby = Number.isFinite(depth.nearby_z_mm) ?
-      " · Nearby surface Z " + Math.round(depth.nearby_z_mm) + " mm · Configured table Z " +
-      Math.round(depth.table_z_mm) + " mm" : "";
-    const local = Number.isFinite(depth.local_table_mm) ?
-      " · Local surface Z near mug " + depth.local_table_mm.toFixed(1) +
-      " mm (difference from configured table " + depth.table_delta_mm.toFixed(1) + " mm)" :
-      " · Local surface estimate unavailable" + (depth.surface_issue ? " (" + depth.surface_issue + ")" : "");
-    const level = Number.isFinite(depth.level_table_mm) ?
-      " · Level-table estimate (depth + IMU) " + depth.level_table_mm.toFixed(1) + " mm" : "";
-    const coverage = Number.isFinite(depth.surface_sectors) ?
-      " · Surface sectors " + depth.surface_sectors + "/16" : "";
     const surface = depth.surface;
-    if (surface) {
-      const heading = "Level table Z at mug " + (surface.level_z_m * 1000).toFixed(1) +
-        " mm relative to pelvis · Before alignment " + (surface.z_m * 1000).toFixed(1) +
-        " mm · IMU correction " + surface.tilt_difference_deg.toFixed(1) +
-        "° · Original profile " + depth.configured_mm.toFixed(1) + " mm";
-      show("depth-check", heading + " · " + (depth.error || "Depth wall fit" + offset) +
-           (surface.tilt_difference_deg > 2 ? " · Verify table level and camera mount." : ""),
-           depth.error || depth.delta_mm > depth.limit_mm || surface.tilt_difference_deg > 2 ? "warn" : "");
-    } else {
-      show("depth-check", (depth.error || "Depth check only · X, Y from mug wall · Z from bench profile · " +
-        depth.xyz_m.map(n => Math.round(n * 1000)).join(", ") + " mm" + offset) + nearby + local + level + coverage,
-        depth.error || depth.delta_mm > depth.limit_mm ? "warn" : "");
+    const details = [];
+    if (depth.error) details.push(depth.error);
+    const wall = depth.wall_fit;
+    if (wall) {
+      details.push("Wall arc " + wall.arc_deg.toFixed(1) + "° (min " + wall.min_arc_deg + "°)");
+      details.push("Occupied sectors " + wall.occupied_bins + "/" + wall.samples_per_bin.length +
+        " (min " + wall.min_occupied_bins + ")");
+      details.push("Wall RMS " + wall.residual_mm.toFixed(3) + " mm (max " + wall.max_rms_mm + " mm)");
     }
+    // Local pelvis-frame Z can differ from the independent vertical measurement.
+    if (Number.isFinite(surface?.level_z_m)) {
+      details.push("Table Z at mug (D435i + IMU, pelvis frame) " + (surface.level_z_m * 1000).toFixed(1) + " mm");
+    }
+    if (Number.isFinite(surface?.z_m)) {
+      details.push("Optical plane Z before alignment " + (surface.z_m * 1000).toFixed(1) + " mm");
+    }
+    if (Number.isFinite(surface?.tilt_difference_deg)) {
+      details.push("IMU correction " + surface.tilt_difference_deg.toFixed(1) + "°");
+    }
+    if (Number.isFinite(depth.delta_mm)) {
+      details.push("Wall fit XY difference from RGB " + depth.delta_mm.toFixed(1) +
+        " mm (limit " + depth.limit_mm + " mm)");
+    }
+    if (Number.isFinite(depth.nearby_z_mm)) details.push("Nearby surface Z " + Math.round(depth.nearby_z_mm) + " mm");
+    if (Number.isFinite(depth.local_table_mm)) details.push("Local surface Z " + depth.local_table_mm.toFixed(1) + " mm");
+    if (Number.isFinite(depth.table_delta_mm)) {
+      details.push("Local surface minus optical plane " + depth.table_delta_mm.toFixed(1) + " mm");
+    }
+    if (depth.surface_issue) details.push("Local surface unavailable (" + depth.surface_issue + ")");
+    if (Number.isFinite(depth.surface_sectors)) details.push("Surface sectors " + depth.surface_sectors + "/16");
+    if (surface?.tilt_difference_deg > 2) details.push("Verify table level and camera mount.");
+    show("depth-check", details.join(" · ") || "Table estimate unavailable",
+         depth.error || !surface || depth.delta_mm > depth.limit_mm || surface.tilt_difference_deg > 2 ? "warn" : "");
   }
   show("robot", data.robot);
   show("bridge", bridge.ok ? bridge.mode || "Online" : "Offline", bridge.ok ? "good" : "bad");
+  const hasLeft = Array.isArray(bridge.left_rad) && bridge.left_rad.length === 7;
+  el("left-hand-row").hidden = !("left_rad" in bridge);
+  show("left-hand", hasLeft ? "Live" : "Unavailable", hasLeft ? "good" : "warn");
+  el("bench-status-row").hidden = !bridge.bench_status;
+  show("bench-status", bridge.bench_status || "—", bridge.bench_status === "Live" ? "good" : "warn");
   const start = bridge.start_issues;
   const checkingStart = showingMug && !data.running && data.task_controls && idlePhases.includes(data.phase);
   el("start-row").hidden = !checkingStart;
@@ -318,12 +329,20 @@ function updateReadings(data) {
   show("thermal-block", bridge.thermal_block || "");
   const pads = bridge.contact_kpa || (data.phase === "moving" && data.contact_kpa);
   show("contact", pads ? pads.map(v => v.toFixed(1)).join(" / ") + " kPa" : "—");
+  const lift = data.lift_evidence;
+  el("lift-evidence").hidden = !lift;
+  if (lift) {
+    const readings = [];
+    if (Number.isFinite(lift.wrist_rise_mm)) readings.push("Wrist rise " + lift.wrist_rise_mm + " mm");
+    if (Number.isFinite(lift.visible_rise_mm)) readings.push("Visible mug rise " + lift.visible_rise_mm + " mm");
+    if (lift.unavailable) readings.push("Mug height unavailable · " + lift.unavailable);
+    show("lift-evidence", readings.join(" · "), lift.unavailable ? "warn" : "");
+  }
   el("close-height").hidden = !showingMug || !Number.isFinite(data.close_target_mm);
   if (Number.isFinite(data.close_target_mm)) {
     const h = data.close_heights;
     const p = data.planned_heights;
-    show("close-height", (depth?.surface ? "Above estimated table" : "Above configured table") +
-      " · Wrist target at closure " + data.close_target_mm +
+    show("close-height", "Above estimated table · Wrist target at closure " + data.close_target_mm +
       " mm" + (p ? " · Planned index / middle bases " + p.index_base_mm + " / " + p.middle_base_mm +
       " mm" : "") + (h ? " · From joints before closure · Wrist " + h.wrist_mm +
       " mm · Index base " + h.index_base_mm + " mm · Middle base " + h.middle_base_mm + " mm" : ""));
@@ -394,13 +413,14 @@ function updatePoses(data) {
   } else if (data.pose_block) {
     note = data.pose_block;
   }
+  if (data.bridge.right_pose === "rest" && data.pose_challenge && !moving) {
+    note = "Verify both hands are open and empty before moving. A closed right hand can block the return to rest. " + note;
+  }
   show("pose-note", note);
 }
 
 function updateTask(data) {
   const [mode, tone] = modes[data.mode];
-  const limits = data.control_limits;
-  [measuredTable.min, measuredTable.max] = limits.measured_height_mm;
   document.body.dataset.mode = data.mode;
   const task = data.tasks.find(t => t.id === data.current);
   const enabled = data.tasks.filter(t => t.status !== "skipped");
@@ -428,8 +448,11 @@ function updateTask(data) {
   el("bench-readings").hidden = !sensors || !data.running;
   if (sensors) {
     const heater = sensors.heating ? "Heating" : sensors.boiled ? "Cutoff reached" : "Heater off";
-    show("bench-readings", heater + " · " + sensors.temperature_c.toFixed(1) + " °C" +
-      " · " + Math.round(sensors.received_ml) + " mL in mug");
+    const readings = [heater];
+    if (Number.isFinite(sensors.temperature_c)) readings.push(sensors.temperature_c.toFixed(1) + " °C");
+    if (Number.isFinite(sensors.scale_g)) readings.push(sensors.scale_g.toFixed(1) + " g");
+    if (Number.isFinite(sensors.received_ml)) readings.push(Math.round(sensors.received_ml) + " mL in mug");
+    show("bench-readings", readings.join(" · "));
   }
   const motionEnabled = data.stop_pending || data.poses_enabled || data.mode === "execute" ||
     data.pose_lease || data.holding || active || poseSession;
@@ -440,7 +463,6 @@ function updateTask(data) {
 
   // One action authorizes the selected sequence. Its scope comes from the session.
   el("controls").hidden = !!data.running || !data.current || stopPhases.includes(data.phase);
-  el("table-check").hidden = !requiresHeight(data);
   const source = data.mode === "execute" ?
     "Run the enabled tasks in order. Motion starts automatically after planning. Keep this tab open." :
     "Check a checkpoint or preview the first pickup plan. Task motion is disabled.";
@@ -535,18 +557,16 @@ const currentState = () => !!state && now() - stateAt < state.control_limits.sta
 const live = () => currentState() && state.camera.ok && now() - frameAt < state.control_limits.frame_age_ms;
 const healthy = () => live() && state.bridge.ok && state.bridge.ready &&
   state.bridge.panic === false;
-const measuredTable = el("table-measured");
-const heightEntered = () => Number.isFinite(measuredTable.valueAsNumber) && measuredTable.validity.valid;
 // Only the initiating page owns each lease. Never recover it from a snapshot.
 const ownsHold = () => !state.pose_lease ? !poseSession :
   state.pose_holding && poseSession?.challenge === state.pose_lease;
 // Focus is required to issue a new action, never to continue an accepted one.
 const available = () => live() && !document.hidden && document.hasFocus() && stateAt >= actionAt && !stopRequested &&
   !pending && !active && !state.running && ownsHold();
+
 const canInit = () => available() && state.current && state.init_token &&
   state.init_token !== usedInit && !state.init_block && !stopPhases.includes(state.phase) &&
-  (state.mode !== "execute" || (healthy() && (!firstTask(state) || state.bridge.right_pose === "initial"))) &&
-  (!requiresHeight(state) || heightEntered());
+  (state.mode !== "execute" || (healthy() && state.bridge.right_pose === "initial"));
 const poseReady = () => available() && healthy() && state.poses_enabled &&
   idlePhases.includes(state.phase) && state.pose_challenge && state.pose_challenge !== usedPose;
 
@@ -591,6 +611,7 @@ function refresh() {
     el("rim-fit").hidden = el("depth-check").hidden = true;
     el("astra-review").hidden = el("shoulder-row").hidden = el("finger-row").hidden = true;
     el("casing-row").hidden = el("winding-row").hidden = el("thermal-block").hidden = true;
+    el("left-hand-row").hidden = el("bench-status-row").hidden = true;
     el("planning-issues").hidden = el("close-height").hidden = true;
     el("tasks").hidden = el("recording").hidden = true;
     el("controls").hidden = el("pose-controls").hidden = true;
@@ -613,13 +634,6 @@ function refresh() {
   const canMove = poseReady();
   el("rest-pose").disabled = !canMove || state.bridge.right_pose !== "initial";
   el("initial-pose").disabled = !canMove || state.bridge.right_pose !== "rest";
-  measuredTable.disabled = !connected || pending || !!active || !!state.running;
-  if (fresh && requiresHeight(state)) {
-    const [min, max] = state.control_limits.measured_height_mm;
-    show("table-match", "Measure both heights from the floor. Enter their difference (" + min +
-      " to " + max + " mm). The depth estimate must agree within " +
-      state.control_limits.height_agreement_mm + " mm.", heightEntered() ? "" : "warn");
-  }
   button.disabled = !canInit();
 }
 
@@ -656,8 +670,6 @@ function heartbeat(session, endpoint) {
 button.addEventListener("click", async () => {
   if (button.disabled || !canInit()) return;
   const challenge = state.init_token;
-  const payload = {challenge};
-  if (requiresHeight(state)) payload.measured_mm = measuredTable.valueAsNumber;
   const session = state.mode === "execute" ? {challenge, acceptedAt: Infinity} : null;
   usedInit = challenge;
   pending = true;
@@ -665,7 +677,7 @@ button.addEventListener("click", async () => {
   alertOperator("");
   refresh();
   try {
-    await api("init-tasks", payload, state.control_limits.request_timeout_ms);
+    await api("init-tasks", {challenge}, state.control_limits.request_timeout_ms);
     if (session && active === session) {
       session.acceptedAt = now();
       heartbeat(session, "heartbeat");
@@ -695,7 +707,6 @@ el("stop").addEventListener("click", event => { if (!event.detail) stopMotion(tr
 window.addEventListener("keydown", event => {
   if (event.key === "Escape" && !el("stop").hidden && !event.repeat) stopMotion(true);
 });
-measuredTable.addEventListener("input", refresh);
 async function requestPose(path) {
   if (!poseReady() || el(path).disabled) return;
   const challenge = state.pose_challenge;
@@ -737,9 +748,6 @@ async function pollState() {
   try {
     const response = await api("state");
     const data = await response.json();
-    if (state?.bridge?.right_pose === "initial" && data.bridge?.right_pose !== "initial") {
-      measuredTable.value = "";
-    }
     updateTask(data);
     updateTasks(data);
     updateReadings(data);

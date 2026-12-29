@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from engine import mj
-from mug_depth import depth_rim, estimate_table, level_rim
+from mug_depth import depth_rim, estimate_table, level_rim, observe_mug_height
 from real import project_mug
 from real_camera import CameraError
 from real_projection import HEIGHT, WIDTH
@@ -112,6 +112,9 @@ def test_measured_mug_position_from_rendered_rgbd(xy, seed):
         wall = depth_rim(capture, optics, BENCH, seed)
         center, uv, _ = project_mug(capture, seed, BENCH, optics, depth=wall)
         rim, _ = level_rim(table, optics, uv, BENCH.mug_height_m)
+        evidence = observe_mug_height(capture, optics, state.rpy, rim, BENCH)
+        assert evidence["estimated_base_above_table_mm"] == pytest.approx(0, abs=2)
+        np.testing.assert_allclose(evidence["center_xy_mm"], np.asarray(xy) * 1000, atol=2)
         np.testing.assert_allclose(wall["xyz_m"][:2], xy, atol=0.001)
         np.testing.assert_allclose(center, xy, atol=0.002)
         np.testing.assert_allclose(rim[:2], xy, atol=0.002)

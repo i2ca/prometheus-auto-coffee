@@ -197,12 +197,17 @@ class Kinematics:
         b = d.body(side + "_wrist_yaw_link")
         return b.xpos.copy(), b.xmat.copy().reshape(3, 3)
 
-    def solve(self, side, p, R=IDENTITY, n=45):
+    def solve(self, side, p, R=IDENTITY, n=45, *, joints=None, bounds=None):
         """Damped differential IK in the wrist frame, derived from demo_caneca_v2."""
         m, d = self.m, self.ik
-        sl = ARM[side]
+        sl = ARM[side] if joints is None else joints
         idx = m.body(side + "_wrist_yaw_link").id
         lo, hi = m.jnt_range[sl].T
+        lo, hi = lo + 0.002, hi - 0.002
+        if bounds is not None:
+            lo, hi = np.maximum(lo, bounds[0]), np.minimum(hi, bounds[1])
+            if np.any(lo > hi):
+                raise ValueError("No feasible arm joint range")
         d.qpos[:43] = self.q
         for _ in range(n):
             mj.mj_kinematics(m, d)
@@ -216,7 +221,7 @@ class Kinematics:
             dq = J.T @ np.linalg.solve(
                 J @ J.T + 0.00016 * np.eye(6), np.concatenate((dp, 0.23 * dr))
             )
-            d.qpos[sl] = np.clip(d.qpos[sl] + np.clip(dq, -0.15, 0.15), lo + 0.002, hi - 0.002)
+            d.qpos[sl] = np.clip(d.qpos[sl] + np.clip(dq, -0.15, 0.15), lo, hi)
         return d.qpos[sl].copy(), np.linalg.norm(dp)
 
 

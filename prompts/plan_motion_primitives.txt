@@ -56,6 +56,9 @@ consider a small correction opposite the error while maintaining the grasp.
 Avoid dragging the mug or striking the post. Reobserve before opening and
 again after withdrawal. A missing rim measurement cannot confirm alignment.
 For a wait_until operation the per-operation timeout_range_s overrides the
-motion duration range. Boiling from cold takes several minutes. Use one passive
-wait_until for the automatic cutoff and check the returned measurements.
+motion duration range. Use a passive wait_until for the automatic cutoff
+and a wait_until for drainage after returning the kettle. Allow at least
+the configured process_wait_s for each wait. The controller uses a timer
+for each dwell. Use support, posture, cutoff and flow feedback to verify
+the result. No numeric scale or water temperature reading is required.
 $observation_json

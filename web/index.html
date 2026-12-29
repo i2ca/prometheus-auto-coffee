@@ -131,11 +131,6 @@
           <p id="guide-notice" class="caption" role="status" hidden></p>
           <p id="review-notice" class="caption" hidden>During the hold, Astra will review four head images and hand telemetry from the pickup.</p>
           <p id="planning-issues" class="caption" hidden></p>
-          <div id="table-check" hidden>
-            <label for="table-measured" id="table-label">Measured tabletop minus pelvis height (mm)</label>
-            <input id="table-measured" type="number" step="any" autocomplete="off" aria-describedby="table-match">
-            <p class="caption" id="table-match"></p>
-          </div>
           <button id="init-tasks" disabled aria-describedby="source init-block">Init tasks</button>
           <p id="init-block" class="caption" role="status" hidden></p>
         </div>
@@ -152,6 +147,8 @@
         </div>
         <dl class="telemetry">
           <div><dt>Bridge</dt><dd id="bridge">—</dd></div>
+          <div id="left-hand-row" hidden><dt>Left Dex3 feedback</dt><dd id="left-hand">—</dd></div>
+          <div id="bench-status-row" hidden><dt>Bench instruments</dt><dd id="bench-status">—</dd></div>
           <div id="start-row" hidden><dt>Starting pose</dt><dd id="start-pose">—</dd></div>
           <div id="shoulder-row" hidden><dt>R. shoulder pitch error / limit</dt><dd id="shoulder-error">—</dd></div>
           <div id="finger-row" hidden><dt>R. finger speed / limit</dt><dd id="finger-speed">—</dd></div>
@@ -170,6 +167,7 @@
           </table>
         </details>
         <p class="caption" id="close-height" hidden></p>
+        <p class="caption" id="lift-evidence" hidden></p>
         <p class="caption" id="start-details" hidden></p>
         <p class="caption" id="thermal-block" role="status" hidden></p>
         <p class="caption" id="reason" hidden></p>

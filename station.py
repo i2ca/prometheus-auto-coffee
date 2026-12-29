@@ -131,12 +131,9 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(size))
             if not isinstance(body, dict):
                 raise ValueError("Expected a JSON object")
-            if self.path in ("/api/start", "/api/init-tasks") and "measured_mm" in body:
-                self.server.station.command(
-                    self.path, body.get("challenge"), measured_mm=body["measured_mm"]
-                )
-            else:
-                self.server.station.command(self.path, body.get("challenge"))
+            if self.path in ("/api/start", "/api/init-tasks") and set(body) - {"challenge"}:
+                raise ValueError("Expected only the current challenge. Table height is measured automatically.")
+            self.server.station.command(self.path, body.get("challenge"))
         except (ValueError, RuntimeError) as exc:
             return self.reply(409, {"error": str(exc)})
         self.reply(200, {"ok": True})

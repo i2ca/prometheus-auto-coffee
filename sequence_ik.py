@@ -3,6 +3,7 @@
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from arm_ik import ArmIK, arm_bounds
 from engine import ARM, HAND, min_jerk, mj
 from real_motion import PERIOD, arm_gravity, arm_kinematics
 from robot_limits import limits
@@ -16,31 +17,35 @@ class SequenceIK:
     solver has no access to objects, actuators, transport or the physics clock.
     """
 
-    def __init__(self, state, table_z_m):
+    def __init__(self, state, table_z_m, *, table_basis=None):
+        """Use the signed plane offset along the measured normal from the pelvis."""
+        basis = np.eye(3) if table_basis is None else finite_array(table_basis, (3, 3)).copy()
+        up = basis[:, 2]
+        if (
+            not np.allclose(basis.T @ basis, np.eye(3), rtol=0, atol=1e-8)
+            or np.linalg.det(basis) <= 0
+            or up[2] < limits.workspace.min_table_normal_z
+        ):
+            raise ValueError("Invalid tabletop orientation")
+        if not np.isfinite(table_z_m):
+            raise ValueError("Invalid tabletop height")
+        self.table_basis = basis
         self.model = arm_kinematics()
+        self.ik = ArmIK(self.model, tuple(ARM))
         self.q = finite_array(state.q, (43,)).copy()
         self.passive = self.q[20]
         m = self.model.m
         self.table = m.geom("tampo").id
-        self.origin = m.body("pelvis").pos + [0, 0, table_z_m]
-        if not np.isfinite(self.origin).all():
-            raise ValueError("Invalid tabletop height")
-        m.body("mesa").pos[2] = self.origin[2] - m.geom_size[self.table, 2]
+        self.origin = m.body("pelvis").pos + up * table_z_m
+        # Keep the modeled footprint centered and put its top face on the measured plane.
+        table = m.body("mesa")
+        table.quat[:] = np.roll(Rotation.from_matrix(basis).as_quat(), 1)
+        top = table.pos + up * m.geom_size[self.table, 2]
+        table.pos[2] += up @ (self.origin - top) / up[2]
         mj.mj_setConst(m, self.model.d)
-        prefixes = tuple(f"{s}_{link}" for s in ARM for link in ("elbow", "wrist", "hand"))
-        self.geoms = {
-            i
-            for i, b in enumerate(m.geom_bodyid)
-            if m.geom_contype[i] and m.body(b).name.startswith(prefixes)
-        }
-        self.robot = set(np.flatnonzero(m.body_rootid[m.geom_bodyid] == m.body("pelvis").id))
         self.lo, self.hi = m.jnt_range[:43].T.copy()
         for side in ARM:
-            lo, hi = np.array(limits.motor.arm_min_rad), np.array(limits.motor.arm_max_rad)
-            if side == "left":
-                lo[1], hi[1] = -hi[1], -lo[1]
-            self.lo[ARM[side]] = np.maximum(self.lo[ARM[side]], lo)
-            self.hi[ARM[side]] = np.minimum(self.hi[ARM[side]], hi)
+            self.lo[ARM[side]], self.hi[ARM[side]] = arm_bounds(self.model, side)
         self.set_handle_grip(False)
 
     def set_handle_grip(self, enabled):
@@ -53,59 +58,22 @@ class SequenceIK:
     def wrist(self, side):
         self.model.q[:] = self.q
         pos, rot = self.model.pose(side)
-        return pos - self.origin, rot
+        return self.table_basis.T @ (pos - self.origin), self.table_basis.T @ rot
 
     def gravity(self, state, q):
         return arm_gravity(self.model, state, q[ARM["left"]], q[ARM["right"]])
 
-    def check(self, q, margin=None):
+    def check(self, q, margin=None, *, planning=False):
         """Check FK from the commanded path or current joint encoders."""
         if margin is None:
             margin = limits.workspace.measured_clearance_m
         m, d = self.model.m, self.model.d
         d.qpos[:43] = finite_array(q, (43,))
         mj.mj_fwdPosition(m, d)
-        for i, j in d.contact.geom:
-            if (i in self.geoms and j in self.robot) or (j in self.geoms and i in self.robot):
-                a, b = (m.body(m.geom_bodyid[g]).name for g in (i, j))
-                raise ValueError(f"Robot self-contact between {a} and {b}")
-        for i in self.geoms:
-            gap = mj.mj_geomDistance(m, d, i, self.table, margin + 0.01, None)
-            if gap < margin:
-                link = m.body(m.geom_bodyid[i]).name
-                raise ValueError(f"Insufficient table clearance for {link} ({gap * 1000:.2f} mm)")
+        self.ik.geometry.check(d, margin, planning=planning)
 
     def _solve(self, side, point, rotation):
-        """Damped differential IK excluding the passive left wrist pitch."""
-        k = self.model
-        m, d = k.m, k.ik
-        body = m.body(side + "_wrist_yaw_link").id
-        joints = np.arange(43)[ARM[side]]
-        joints = joints[joints != 20]
-        lo, hi = self.lo[joints], self.hi[joints]
-        d.qpos[:43] = k.q
-        for _ in range(45):
-            mj.mj_kinematics(m, d)
-            pos = point + self.origin - d.xpos[body]
-            rot = Rotation.from_matrix(rotation @ d.xmat[body].reshape(3, 3).T).as_rotvec()
-            if pos @ pos < 1e-10 and rot @ rot < 1e-9:
-                break
-            mj.mj_comPos(m, d)
-            mj.mj_jacBody(m, d, k.jp, k.jr, body)
-            jac = np.vstack([k.jp[:, joints], 0.23 * k.jr[:, joints]])
-            delta = jac.T @ np.linalg.solve(
-                jac @ jac.T + 0.000016 * np.eye(6), np.r_[pos, 0.23 * rot]
-            )
-            d.qpos[joints] = np.clip(d.qpos[joints] + np.clip(delta, -0.15, 0.15), lo, hi)
-        k.q[joints] = d.qpos[joints]
-        actual, orient = k.pose(side)
-        dp = np.linalg.norm(actual - self.origin - point)
-        dr = np.linalg.norm(orient - rotation)
-        if dp > limits.motion.ik_position_error_m or dr > limits.motion.ik_rotation_error:
-            raise ValueError(
-                f"Unreachable {side} wrist at {np.round(point * 1000, 1)} mm "
-                f"(position error {dp * 1000:.2f} mm, rotation error {dr:.4f})"
-            )
+        self.ik.solve(side, self.origin + self.table_basis @ point, self.table_basis @ rotation)
 
     def compile(self, side, position=None, rotation=None, hand=None, seconds=1.0, trajectory=None):
         """Compile an eased command. Advance q only after all checks succeed."""
@@ -131,8 +99,11 @@ class SequenceIK:
             rotation = r0
         delta = Rotation.from_matrix(finite_array(rotation, (3, 3)) @ r0.T).as_rotvec()
         k = self.model
+        self.check(self.q, limits.workspace.preflight_clearance_m, planning=True)
         samples = [self.q.copy()]
         for t in min_jerk(np.linspace(0, 1, 81)[1:]):
+            if hand is not None:
+                k.q[joints] = h0 + t * (hand - h0)
             if trajectory is not None:
                 p, r = trajectory(t)
                 self._solve(side, finite_array(p, (3,)), finite_array(r, (3, 3)))
@@ -140,9 +111,7 @@ class SequenceIK:
                 self._solve(
                     side, p0 + t * (position - p0), Rotation.from_rotvec(t * delta).as_matrix() @ r0
                 )
-            if hand is not None:
-                k.q[joints] = h0 + t * (hand - h0)
-            self.check(k.q, limits.workspace.planned_clearance_m)
+            self.check(k.q, limits.workspace.preflight_clearance_m, planning=True)
             samples.append(k.q.copy())
         samples = np.asarray(samples)
 

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 
 import left_pour
 import left_skills
@@ -53,6 +54,44 @@ def test_right_wrist_then_fingers_preserve_the_other_arm_and_passive_pitch(start
     torque = plan.gravity(start, close[-1])
     assert torque.shape == (14,) and np.isfinite(torque).all()
     assert torque[5] == 0
+
+
+@pytest.mark.parametrize("offset", [0.032, -0.012])
+def test_tilted_table_aligns_wrist_feedback_ik_and_collision_geometry(start, offset):
+    basis = Rotation.from_euler("xy", [0.04, -0.03]).as_matrix()
+    up = basis[:, 2]
+    plan = SequenceIK(start, offset, table_basis=basis)
+    m, d = plan.model.m, plan.model.d
+    pelvis = m.body("pelvis").pos
+    pos, rot = plan.wrist("right")
+    p, r = plan.model.pose("right")
+    np.testing.assert_allclose(pos, basis.T @ (p - pelvis) - [0, 0, offset])
+    np.testing.assert_allclose(rot, basis.T @ r)
+
+    goal = np.array([0.21, -0.20, 0.10])
+    path = plan.compile("right", goal, np.eye(3))
+    check_rates(start.q, path, "right")
+    p, r = plan.model.pose("right")
+    target = pelvis + basis @ goal + offset * up
+    assert np.linalg.norm(p - target) < limits.motion.ik_position_error_m
+    assert np.linalg.norm(r - basis) < limits.motion.ik_rotation_error
+    plan.check(path[-1])
+    normal = d.geom_xmat[plan.table].reshape(3, 3)[:, 2]
+    np.testing.assert_allclose(normal, up)
+    top = d.geom_xpos[plan.table] + normal * m.geom_size[plan.table, 2]
+    assert (top - pelvis) @ up == pytest.approx(offset)
+    with pytest.raises(ValueError, match="table clearance"):
+        plan.compile("right", [0.21, -0.20, 0.0], np.eye(3))
+    np.testing.assert_array_equal(plan.q, path[-1])
+
+
+@pytest.mark.parametrize(
+    "basis",
+    [np.diag([-1, 1, 1]), np.diag([1, 1, 1.01]), Rotation.from_euler("x", 0.5).as_matrix()],
+)
+def test_rejects_invalid_table_basis(start, basis):
+    with pytest.raises(ValueError, match="tabletop orientation"):
+        SequenceIK(start, 0.032, table_basis=basis)
 
 
 def test_bilateral_rejections_do_not_advance_targets(start):

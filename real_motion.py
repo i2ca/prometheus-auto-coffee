@@ -9,12 +9,14 @@ from threading import Event
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from arm_geometry import ClearanceError
+from arm_ik import ArmIK
 from engine import ARM, HAND, Kinematics, build, min_jerk, mj
 from motion_control import execute
 from pickup_primitives import PICKUP_CAPABILITIES, WRIST_HEIGHT_MM, check_pickup
 from rim_fit import supported_mug_size
 from robot_limits import limits
-from robot_signals import contact_kpa, hand_bounds
+from robot_signals import check_base_limits, contact_kpa, hand_bounds
 
 # The legacy physical trial expects 'gravacao'. Shadow starts at the measured joints.
 START_LEFT = np.array([-0.7454, 1.0384, 0.3919, 0.8143, -0.0516, -0.1821, 0.1864])
@@ -301,6 +303,7 @@ class MugPlan:
         self.segments = []
         self.closing = False
         self.model = model = arm_kinematics()
+        self.ik = ArmIK(model, ("right",))
         m = model.m
         table = m.body("pelvis").pos[2] + bench.table_z_m
         self.table_basis = np.eye(3)
@@ -323,15 +326,6 @@ class MugPlan:
         lo, hi = m.jnt_range[RIGHT].T
         if np.any((initial.q[RIGHT] < lo) | (initial.q[RIGHT] > hi)):
             raise ValueError("Measured right arm outside model joint limits")
-        self.hand_geoms = {
-            i
-            for i, b in enumerate(m.geom_bodyid)
-            if m.geom_contype[i]
-            and m.body(b).name.startswith(("right_wrist", "right_hand", "right_elbow"))
-        }
-        self.robot_geoms = {
-            i for i, b in enumerate(m.geom_bodyid) if m.body_rootid[b] == m.body("pelvis").id
-        }
         self.close_height_mm = WRIST_HEIGHT_MM
         self.height_samples = []
         # Follow gravity from the observed rim to the mug base. Interpret
@@ -359,23 +353,11 @@ class MugPlan:
     def pose(self, side):
         return self.model.pose(side)
 
-    def check_geometry(self, q, clearance):
+    def check_geometry(self, q, clearance, *, planning=False):
         m, d = self.model.m, self.model.d
         d.qpos[:43] = q
         mj.mj_fwdPosition(m, d)
-        for i, j in d.contact.geom:
-            if (
-                i in self.robot_geoms
-                and j in self.robot_geoms
-                and (i in self.hand_geoms or j in self.hand_geoms)
-            ):
-                raise ValueError("Robot self-contact in the arm model")
-        for g in self.hand_geoms:
-            gap = mj.mj_geomDistance(m, d, g, self.table, max(0.02, clearance), None)
-            if gap < clearance:
-                link = m.body(m.geom_bodyid[g]).name
-                raise ValueError(f"Insufficient table clearance for {link}. "
-                                 f"Gap {1000 * gap:.1f} mm, required {1000 * clearance:.1f} mm.")
+        self.ik.geometry.check(d, clearance, planning=planning)
 
     def move(self, side, p=None, R=None, hand=None, sec=1.0, action=""):
         if side != "right":
@@ -390,24 +372,23 @@ class MugPlan:
             kind = "close"
             self.closing = True
         samples = []
-        for fraction in np.linspace(0, 1, 81):
+        fractions = np.linspace(0, 1, 81)
+        for sample, fraction in enumerate(fractions, 1):
             t = min_jerk(fraction)
-            if p is not None:
-                point = p0 + (p - p0) * t
-                rot = Rotation.from_rotvec(t * delta).as_matrix() @ r0
-                model.q[RIGHT], _ = model.solve(side, point, rot)
-                measured, r = model.pose(side)
-                if (
-                    np.linalg.norm(point - measured) > motion.ik_position_error_m
-                    or np.linalg.norm(rot - r) > motion.ik_rotation_error
-                ):
-                    raise ValueError(
-                        "Unreachable right wrist pose for this bench and mug. "
-                        "Check the measured height, calibration and mug placement."
-                    )
-            if hand is not None:
-                model.q[DEX] = h0 + t * (hand - h0)
-            self.check_geometry(model.q, limits.workspace.planned_clearance_m)
+            try:
+                if hand is not None:
+                    model.q[DEX] = h0 + t * (hand - h0)
+                # Check the original starting sample before moving any joint.
+                if p is not None and sample > 1:
+                    point = p0 + (p - p0) * t
+                    rot = Rotation.from_rotvec(t * delta).as_matrix() @ r0
+                    self.ik.solve(side, point, rot)
+                self.check_geometry(model.q, limits.workspace.preflight_clearance_m, planning=True)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Pickup preflight step {len(self.segments) + 1} ({action}), "
+                    f"sample {sample}/{len(fractions)}. {exc}"
+                ) from exc
             if kind == "close" and not samples:
                 self.planned_heights = self.hand_heights()
             samples.append(model.q[29:43].copy())
@@ -489,12 +470,7 @@ def _feedback(plan, bridge, kind, baseline):
     motion = limits.motion
     if np.max(np.abs(current.q[15:22] - plan.start.q[15:22])) > motion.left_arm_drift_rad:
         raise RuntimeError("Left arm moved during pickup")
-    if (
-        np.max(np.abs(current.q[12:15] - plan.start.q[12:15])) > motion.waist_drift_rad
-        or np.max(np.abs(current.rpy - plan.start.rpy)) > motion.imu_drift_rad
-        or np.max(np.abs(current.q[:12] - plan.start.q[:12])) > motion.leg_drift_rad
-    ):
-        raise RuntimeError("Base or waist moved during pickup")
+    check_base_limits(current, plan.start, positioning=False)
     if current.pressure is None:
         raise RuntimeError("Dex3 pressure feedback lost")
     pads = opposing_pads(baseline, current.pressure) if baseline is not None else None
@@ -560,7 +536,7 @@ def run_trial(plan, bridge, guard, report, *, capture=None, trace=None, guide=No
     contact_since = None
     contact_count = 0
     last_hand = None
-    for segment in plan.segments:
+    for step, segment in enumerate(plan.segments, 1):
         first_sample = True
         sampled = False
         start = time.monotonic()
@@ -574,7 +550,13 @@ def run_trial(plan, bridge, guard, report, *, capture=None, trace=None, guide=No
             elapsed = min(elapsed + min(now - last, motion.max_step_s), segment.duration)
             last = now
             target = segment.at(elapsed / segment.duration)
-            current, pads = _feedback(plan, bridge, segment.kind, reference)
+            try:
+                current, pads = _feedback(plan, bridge, segment.kind, reference)
+            except ClearanceError as exc:
+                raise ClearanceError(
+                    f"Pickup step {step}/{len(plan.segments)} ({segment.label}), "
+                    f"{elapsed:.2f} s into segment.\n{exc}"
+                ) from exc
             if segment is plan.segments[0] and elapsed > segment.duration - tactile.baseline_window_s:
                 if current.hand_time != last_hand:
                     history.append(current.pressure)

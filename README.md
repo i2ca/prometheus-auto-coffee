@@ -2,7 +2,7 @@
 
 This project studies Wozniak’s Coffee Test with Prometheus, I2CA’s Unitree G1 with Dex3 hands. One [nine-task state machine](docs/workflow.md) and one local web console run on MuJoCo, [Isaac Sim](docs/isaacsim.md) and the physical robot. Only the [I/O adapter](robot_io.py) changes.
 
-**One click on Init tasks starts the selected sequence.** In either simulator, Astra can plan tasks 1–9 using camera images, measured feedback and motion primitives. The physical adapter currently supports arm positioning and a supervised empty-mug lift. It lacks the bilateral hand control and appliance feedback needed to continue. A blocked sequence keeps the last approved targets active under supervision.
+**One click on Init tasks starts the selected sequence.** In either simulator, Astra can plan tasks 1–9 using camera images, measured feedback and motion primitives. The current physical installation has the robot and head camera. It supports arm positioning and a supervised right-handed lift of an empty mug. The v3 bridge can report left finger angles, but this installation has no verified bench instruments or authorization to command both hands. It holds the raised mug and blocks further motion. The optional [bench I/O adapter](docs/bench-io.md) requires separate commissioning and fresh instrument readings.
 
 **The coffee tasks use the right hand throughout.** Both arms move for initial and rest positioning. The [default bench](docs/workflow.md#right-handed-layout) places the mug near the center, the filter slightly to the robot’s left and the kettle to its right.
 
@@ -12,7 +12,7 @@ The earlier [nine-task video](demo/workflow/head.mp4) and [Astra decisions](demo
 
 ## Try the nine tasks
 
-After [installation](#run-from-a-fresh-clone), run these commands from the repository root. The checked-in [config.yaml](config.yaml) selects [Isaac Sim](docs/isaacsim.md) with preboiled water and skips tasks 3 and 4. The following commands use MuJoCo with cold water and all nine tasks, without editing the profile. Add `--video` to record the head feed.
+After [installation](#run-from-a-fresh-clone), run these commands from the repository root. The [repository profile](config.yaml) starts with preboiled water and skips tasks 3 and 4. The following commands use MuJoCo with cold water and all nine tasks, without editing the profile. Add `--video` to record the head feed.
 
 ```bash
 ./prometheus --simulator mujoco --turn-on-kettle --wait-for-boil --no-preboiled-kettle --execute --show-config
@@ -20,13 +20,13 @@ After [installation](#run-from-a-fresh-clone), run these commands from the repos
 ./prometheus --simulator mujoco --turn-on-kettle --wait-for-boil --no-preboiled-kettle --execute
 ```
 
-After the [optional Isaac Sim installation](docs/isaacsim.md), use `./prometheus --execute` for the configured sequence or [enable heating](docs/workflow.md#operate-the-handle-switch-in-simulation) for all nine tasks. A profile that omits `simulator` uses MuJoCo. The [physical operator guide](docs/real-robot.md) covers the DGX and its separate station calibration.
+After the [optional Isaac Sim installation](docs/isaacsim.md), use `./prometheus --simulator isaacsim --execute` for the configured sequence or [enable heating](docs/workflow.md#operate-the-handle-switch-in-simulation) for all nine tasks. A profile that omits `simulator` uses MuJoCo. The [physical operator guide](docs/real-robot.md) covers the DGX and its separate station calibration.
 
 Watch the handle switch in [Isaac Sim](docs/media/isaacsim-handle-switch.mp4) and [MuJoCo](docs/media/mujoco-handle-switch.mp4). The earlier [Isaac Sim nine-task trial](docs/media/isaacsim-coffee.mp4) and its [measured results](docs/isaacsim.md#recorded-trial) used the old base switch. These tests used offline model responses.
 
 1. Check **SIM**, the live head camera and the measured arm position. Both simulators start at rest. Check that the hands are empty and open and that both arms have room to move.
 2. Select **Move to initial pose**. Wait for the measured initial posture. Before starting tasks you can also select **Return to rest pose** to reverse this move. Neither arm button calls Astra.
-3. Select **Init tasks** once. This sends images and measured feedback to Astra and authorizes automatic motion after local checks. The controller advances through the enabled rows in order, with no further clicks. Keep the original console tab open, including while **Thinking** and during the simulated boil, which takes about 268 seconds from cold.
+3. When the console enables **Init tasks**, select it once. This sends images and measured feedback to Astra and authorizes automatic motion after local checks. The controller advances through the enabled rows in order, with no further clicks. Keep the original console tab open, including while **Thinking** and during the [timed waits](docs/workflow.md#heating-and-drainage).
 4. Supervise the robot until you select **Stop robot** or press Escape in the focused console and verify the stop. The 50 Hz servo maintains its last targets during planning, between tasks and after completion or a blocked prerequisite. Stopping can release a held object.
 
 Click the live image or its header to [cycle through camera views](docs/workflow.md#camera-views). By default both simulators cycle through head color, head depth and a front view looking at Prometheus. The physical console cycles between color and depth when the D435i supplies both.
@@ -66,12 +66,16 @@ Choose a single command per session for a narrower experiment.
 ```bash
 ./prometheus --config config/coffee-assisted.yaml --list-stages
 ./prometheus --config config/coffee-local.yaml --show-config
-./prometheus --only-task 1 --cup .260 -.065 --execute --level-table
+./prometheus --only-task 1 --cup .260 -.065 --execute
 ./prometheus --start-at 2 --list-stages
 ./prometheus --real_robot true --start-at 2 --list-stages
 ```
 
+Arm positioning, pickup and later tasks use a tabletop plane estimated from D435i depth and the IMU. The controller rechecks the estimate before task motion. A missing or unreliable estimate blocks planning. The console requires no height entry or confirmation. On hardware, [verify the bench geometry independently](docs/real-robot.md#diagnose-grasp-height-without-motion) before proceeding.
+
 The assisted profile skips the kettle switch. Task 4 still needs measured evidence of heating. Skipping a task cannot supply its result. A [resume file](docs/workflow.md#resume-a-simulation) is a measurement reference. It never restores simulated state, replays targets or authorizes motion.
+
+The minimum waits are 270 seconds for heating in task 4 and 8 seconds for drainage in task 7. Check `limits.process.heat_wait_s` and `limits.process.drain_wait_s` in the active profile. The controller checks support, grip, automatic heater cutoff, flow and spill independently. It requires no numeric water temperature or scale weight for task completion. Motor temperature limits still apply throughout.
 
 The old `pickup`, `pickup-check`, `local`, `head` and `gpt` subcommands have been removed. Use `./prometheus --config FILE` directly. Older files with a `pickup` group are read as `supervision` without changing task selection. Profiles with simulation policies, automatic assistance or demonstration options need those keys removed. Use `--show-config` to check the result.
 

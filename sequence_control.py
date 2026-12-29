@@ -29,6 +29,10 @@ from task_machine import Blocked
 SERVICE_M = (0.315, -0.335, 0.0)
 
 
+def process_wait(signal):
+    return {"boiled": limits.process.heat_wait_s, "drained": limits.process.drain_wait_s}[signal]
+
+
 def examples(task):
     """Geometric examples in the prompt only. No local execution fallback."""
     if task.number in (2, 8, 9):
@@ -41,7 +45,12 @@ def examples(task):
         return [[Command("wait_until", "both", "boiled", (), BENCH.wait_seconds)]]
     else:
         from coffee_examples import examples as batches
-    return batches(task.id)
+    result = batches(task.id)
+    if task.number == 7:
+        # Keep the model's allowed timeout long enough for the configured dwell.
+        return [[replace(cmd, seconds=max(cmd.seconds, limits.process.drain_wait_s))
+                 if cmd.op == "wait_until" else cmd for cmd in batch] for batch in result]
+    return result
 
 
 def landmarks(selected):
@@ -67,9 +76,10 @@ class Sequence:
         self.pending = queue.SimpleQueue()
         self.paths = deque()
         state = app.plan.start if app.plan else app.bridge.read()
-        table_z = app.plan.bench.table_z_m if app.plan else app.bench.table_z_m
-        self.servo = SequenceIK(state, table_z)
-        self.planner = SequenceIK(state, table_z)
+        table = app.table
+        self.bench = replace(app.bench, table_z_m=table.offset_m)
+        self.servo = SequenceIK(state, table.offset_m, table_basis=table.basis)
+        self.planner = SequenceIK(state, table.offset_m, table_basis=table.basis)
         self.target = state.q.copy()
         self.target[22:29] = self.io.instruments()["left_rad"]
         if app.plan:
@@ -80,6 +90,7 @@ class Sequence:
         self.baseline = None
         self.stamp = None
         self.task = None
+        self.waited = set()
         self.handle_grip = False
 
     def serve(self, baseline, report):
@@ -145,14 +156,12 @@ class Sequence:
         """Measure only at decision and verification boundaries, outside the servo."""
         camera = self.app.robot.projector(state.q, frame)
         result = bench_vision.placement(
-            camera,
+            self.app.table.aligned(camera),
             frame.rgb,
-            self.app.bench,
+            self.bench,
             self.origin("grounds"),
             self.app.landmarks["grounds"],
-            supported=(
-                sensors["filter_supported"] and sensors["mug_upright"] and sensors["scale_g"] > 0
-            ),
+            supported=sensors["filter_supported"] and sensors["mug_supported"] and sensors["mug_upright"],
         )
         self.app.update(placement=result)
         return result
@@ -174,6 +183,10 @@ class Sequence:
         if issues:
             raise Blocked(". ".join(issues))
         feedback = self.io.instruments()
+        # These optional display channels must not influence the motion policy.
+        feedback.pop("scale_g", None)
+        feedback.pop("temperature_c", None)
+        feedback["process_wait_s"] = vars(limits.process).copy()
         feedback["opposing_kpa"] = opposing_pads(self.baseline, state.pressure)
         feedback["grip_threshold_kpa"] = self.app.bench.contact_kpa
         feedback["right_hand_range_rad"] = [
@@ -215,6 +228,8 @@ class Sequence:
             for index, cmd in enumerate(commands, 1):
                 if cancelled.is_set():
                     raise InterruptedError("Stopped during motion preflight.")
+                if cmd.op == "wait_until" and cmd.seconds < process_wait(cmd.frame):
+                    raise ValueError(f"Wait for {cmd.frame} needs at least {process_wait(cmd.frame):g} s")
                 if cmd.op in ("hold", "wait_until"):
                     continue
                 target = resolve_target(self, cmd)
@@ -254,22 +269,36 @@ class Sequence:
 
     def maintain(self, command):
         self.app.update(step=f"{self.task.title} · {command.op}", duration_s=None, progress=None)
+        started = time.monotonic()
+        deadline = started + command.seconds
         if command.op == "wait_until":
+            duration = process_wait(command.frame)
+            if command.seconds < duration:
+                raise Blocked(f"Wait timeout is shorter than the required {duration:g} s.")
+            ready_at = started + duration
             self.app.event(
-                "waiting", f"{self.task.title} · Waiting for the {command.frame} signal."
+                "waiting", f"{self.task.title} · Timed wait of {duration:g} s."
             )
-        deadline = time.monotonic() + command.seconds
         while True:
             self.app.guard()
-            remaining = deadline - time.monotonic()
+            now = time.monotonic()
+            remaining = deadline - now
             if command.op == "wait_until":
                 s = self.io.instruments()
-                if s[command.frame]:
-                    return
+                if not s["seated"] or not s["kettle_upright"]:
+                    raise Blocked("Kettle is no longer upright on its base.")
                 if command.frame == "boiled":
-                    if not (s["heating"] and s["seated"]):
+                    safe = s["boiled"] and not s["heating"]
+                    if not safe and not s["heating"]:
                         raise Blocked("Heating interrupted before automatic cutoff.")
-                    self.app.update(step=f"Waiting for boil · {s['temperature_c']:.1f} °C")
+                else:
+                    safe = s["drained"] and s["flow_ml_s"] == 0 and not s["heating"]
+                if now >= ready_at and safe:
+                    self.waited.add(command.frame)
+                    return
+                countdown = max(0, ready_at - now)
+                label = f"{countdown:.1f} s left" if countdown else "checking cutoff and flow"
+                self.app.update(step=f"{self.task.title} · {label}")
                 if remaining <= 0:
                     raise Blocked(f"Timeout waiting for {command.frame}.")
             if remaining <= 0:
@@ -284,10 +313,10 @@ class Sequence:
         grip = min(pads) >= self.app.bench.contact_kpa
         released = max(pads) < self.app.bench.contact_kpa
         lifted = not s["mug_supported"] and grip and s["mug_upright"]
-        filtered = s["filter_supported"] and s["mug_upright"] and s["scale_g"] > 0
+        filtered = s["filter_supported"] and s["mug_supported"] and s["mug_upright"]
         seated = s["seated"] and s["kettle_upright"]
         carried = not s["seated"] and s["handle_load"] and s["kettle_upright"]
-        hot = s["boiled"] and not s["heating"] and s["temperature_c"] > 90
+        cutoff = s["boiled"] and not s["heating"]
         coffee = s["received_ml"] > 10 and s["flow_ml_s"] == 0 and not s["spilled_ml"]
 
         def clear(side, frame, clearance):
@@ -310,11 +339,11 @@ class Sequence:
                 return False
             return self.placement(frame, state, s)["centered"]
         if number == 3:
-            return filtered and seated and (s["heating"] or hot) and s["switch_mm"] < 0.8
+            return filtered and seated and (s["heating"] or cutoff) and s["switch_mm"] < 0.8
         if number == 4:
-            return filtered and seated and hot
+            return filtered and seated and cutoff and (self.task.number != 4 or "boiled" in self.waited)
         if number == 5:
-            return carried and filtered and hot and not s["received_ml"]
+            return carried and filtered and cutoff and not s["received_ml"]
         if number == 6:
             return carried and filtered and coffee
         if number == 7:
@@ -329,6 +358,7 @@ class Sequence:
                 and filtered
                 and coffee
                 and s["drained"]
+                and (self.task.number != 7 or "drained" in self.waited)
                 and clear("right", "kettle_base", 0.27)
             )
         if number == 8:
@@ -349,6 +379,7 @@ class Sequence:
 
     def begin(self, task):
         self.task = task
+        self.waited.clear()
         if not self.condition(task.number - 1):
             raise Blocked(f"Task {task.number} requires measured evidence. {task.requirement}")
         self.app.update(placement=None)

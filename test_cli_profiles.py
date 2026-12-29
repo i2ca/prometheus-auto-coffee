@@ -43,6 +43,16 @@ def test_empty_profile_uses_builtin_defaults(empty_profile):
     assert shown["simulator"] == "mujoco" and all(shown["tasks"].values())
 
 
+@pytest.mark.parametrize("flag", [[], ["--no-level-table"], ["--level-table"]])
+@pytest.mark.parametrize("mode", ["--no-execute", "--enable-poses", "--execute"])
+def test_legacy_table_option_cannot_disable_estimation(empty_profile, flag, mode):
+    empty_profile.write_text("supervision: {level-table: false}\n")
+    opts = yaml.safe_load(launch(empty_profile.parent, "--config", empty_profile,
+                                 mode, "--show-config", *flag))
+    assert opts["supervision"]["level-table"] is True
+    assert robot_io.settings(opts, execute=opts["execute"]).level_table
+
+
 @pytest.fixture
 def profile(tmp_path):
     path = tmp_path / "sim trial.yaml"
@@ -91,7 +101,7 @@ def test_overrides_and_no_file_mutation(profile):
         )
     )
     assert opts["scene"]["cup"] is None and opts["port"] == 0 and opts["video"]
-    assert not opts["execute"] and not any(opts["supervision"].values())
+    assert not opts["execute"] and opts["supervision"] == DEFAULTS["supervision"]
     assert profile.read_bytes() == before
 
 

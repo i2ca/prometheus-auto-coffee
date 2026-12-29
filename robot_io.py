@@ -103,6 +103,11 @@ class RobotIO:
     label: str
     presets = None
     bench_port: BenchPort | None = None
+    requires_lift_review = False
+    sequence_block = "This I/O adapter lacks bilateral control and bench instruments."
+
+    def diagnostics(self):
+        return {}
 
     def __init__(self, camera: Head, body: Body):
         self.camera = camera
@@ -136,6 +141,11 @@ class RobotIO:
 
 class PrometheusIO(RobotIO):
     backend = "real"
+    requires_lift_review = True
+    sequence_block = (
+        "No verified bench measurements. Camera and hand feedback cannot confirm "
+        "stand support, automatic heater cutoff or liquid flow. Further motion is blocked."
+    )
 
     def __init__(self, camera, body, args):
         super().__init__(camera, body)
@@ -145,12 +155,31 @@ class PrometheusIO(RobotIO):
         )
         if args.enable_poses or args.execute:
             self.presets = initial_pose.Presets()
+        if args.execute and getattr(args, "instrument_source", None) is not None:
+            self.bench_port = body
+
+    def diagnostics(self):
+        """Report sensor availability separately from permission to command."""
+        try:
+            left = self.body.left_hand().tolist()
+        except (AttributeError, RuntimeError):
+            left = None
+        return dict(
+            left_rad=left,
+            bench_status=(
+                "Not commissioned" if self.bench_port is None else
+                "Live" if self.body.bench_ready else "Waiting for valid instruments and both hands"
+            ),
+        )
 
     def projector(self, q, frame):
         return real_config.projector(self._args, q, frame)
 
     def planning_issues(self, frame, telemetry, *, notes=None):
-        return real_config.planning_issues(self._args, frame, telemetry, notes=notes)
+        issues = real_config.planning_issues(self._args, frame, telemetry, notes=notes)
+        if self.bench_port is not None and not self.body.bench_ready:
+            issues.append("Waiting for fresh bench instruments and both Dex3 hands.")
+        return issues
 
 
 def _check_sim_profile(args, frame):
@@ -192,7 +221,7 @@ class IsaacSimIO(SimulatedIO):
     label = "Isaac Sim"
 
 
-def settings(opts, *, execute):
+def settings(opts, *, execute, needs_sequence=False):
     """Resolve the selected device and this session's explicit command rights."""
     supervision = opts["supervision"]
     scene = opts["scene"]
@@ -202,6 +231,8 @@ def settings(opts, *, execute):
         sim=not opts["real_robot"],
         simulator=opts["simulator"],
         execute=execute,
+        needs_sequence=needs_sequence,
+        instrument_source=None,
         enable_poses=opts["enable-poses"],
         list_stages=opts["list-stages"],
         video=opts["video"],
@@ -209,7 +240,7 @@ def settings(opts, *, execute):
         port=opts["port"],
         guide=supervision["guide"],
         review=supervision["review"],
-        level_table=supervision["level-table"],
+        level_table=True,
         robot_host=opts["robot-host"],
         calibration=opts["calibration"],
         bench=opts["bench"],
@@ -250,6 +281,8 @@ def configure_robot(args):
     if not args.list_stages:
         if args.execute:
             args.bench = real_config.trial_bench()
+            if args.needs_sequence:
+                args.instrument_source = real_config.instrument_source(args.robot_host)
         elif args.enable_poses:
             args.bench = real_config.pose_bench()
         elif args.bench:
@@ -262,9 +295,14 @@ def configure_robot(args):
 @contextmanager
 def _open_prometheus(args, directory):
     with ExitStack() as stack:
+        receiver = None
+        if args.instrument_source is not None:
+            from real_bench import BenchReceiver
+
+            receiver = stack.enter_context(BenchReceiver(args.instrument_source))
         camera = stack.enter_context(RealCamera(args.robot_host))
         body = stack.enter_context(
-            Bridge(args.robot_host, writable=args.execute, poses=args.enable_poses)
+            Bridge(args.robot_host, writable=args.execute, poses=args.enable_poses, bench=receiver)
         )
         yield PrometheusIO(camera, body, args)
 

@@ -1,9 +1,11 @@
 """Operator view selection over authenticated HTTP without opening any sockets."""
 
 import base64
+import io
 import json
 import time
 from dataclasses import replace
+from email.message import Message
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -68,6 +70,26 @@ def image(console, path, expected):
     args, headers = request(console, path)
     assert args[0] == 200 and args[2] == "image/jpeg" and headers["view"] == expected
     return cv2.imdecode(np.frombuffer(args[1], np.uint8), cv2.IMREAD_COLOR)[:, :, ::-1]
+
+
+@pytest.mark.parametrize("payload", [{"height_confirmed": True}, {}, {"measured_mm": 58}])
+def test_init_accepts_only_the_challenge(payload):
+    command, reply = Mock(), Mock()
+    content = json.dumps(dict(payload, challenge="once")).encode()
+    headers = Message()
+    headers["Content-Type"] = "application/json"
+    headers["Content-Length"] = str(len(content))
+    Handler.do_POST(SimpleNamespace(
+        path="/api/init-tasks", authorized=lambda: True, headers=headers,
+        rfile=io.BytesIO(content), server=SimpleNamespace(station=SimpleNamespace(command=command)),
+        reply=reply,
+    ))
+    if payload:
+        command.assert_not_called()
+        assert reply.call_args.args[0] == 409
+    else:
+        command.assert_called_once_with("/api/init-tasks", "once")
+        assert reply.call_args.args[0] == 200
 
 
 def test_real_camera_exposes_only_paired_head_views(console):

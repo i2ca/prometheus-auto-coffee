@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
 
 
@@ -97,8 +98,15 @@ def backend_id(options):
 
 
 def supports_bench(options):
-    """Offline capability preview. The Jetson bridge exposes right Dex3 only."""
-    return not options["real_robot"] and simulator(options).instrumented
+    """Preview installed capabilities. Live evidence is checked at acquisition."""
+    if not options["real_robot"]:
+        return simulator(options).instrumented
+    # Preserve lightweight offline discovery on workstations without the SDK.
+    if not (Path(__file__).parent / "config" / "local" / "bench-io.json").is_file():
+        return False
+    from real_config import instrument_source
+
+    return instrument_source(options.get("robot-host") or "192.168.123.164") is not None
 
 
 def execution_enabled(options, selected):
