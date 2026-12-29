@@ -81,15 +81,17 @@ def test_real_controller_lifts_a_free_mug_with_measured_contact(monkeypatch):
 
         def report(**info):
             assert d.actuator_force[20] == 0
-            if info["step"] == plan.segments[-2].label:
+            if info["step"] == plan.segments[-1].label:
                 held.append((mug.xpos[2] - start[2], min(info["contact_kpa"])))
 
         run_trial(plan, body, lambda: None, report)
         assert len(held) >= 40
         assert all(0.04 < lift < 0.06 and contact >= BENCH.contact_kpa for lift, contact in held)
-        assert abs(mug.xpos[2] - start[2]) < 0.002
+        assert plan.segments[-1].kind == "hold"
+        assert 0.04 < mug.xpos[2] - start[2] < 0.06
         assert np.linalg.norm(mug.xpos[:2] - start[:2]) < 0.015
         assert body.stop()
+        assert body.telemetry().panic and mug.xpos[2] - start[2] > 0.04
 
 
 def test_empty_grasp_cannot_generate_artificial_tactile_feedback(monkeypatch):
@@ -121,17 +123,17 @@ def test_station_with_recorded_astra_answers(tmp_path, monkeypatch, veto):
         return json.loads((demo / name).read_text())
 
     calls = []
+    # The archived demo returned to the table. This trial ends at the raised hold.
+    review = {"outcome": "lift_observed", "reason": "The visible mug remains above the table."}
 
     def decide(cli, image, *args, **kwargs):
         calls.append(image.name)
         if image.name == "approach.png" and veto:
             return {"decision": "stop"}
+        if image.name == "review.png":
+            return review
         return reply(
-            {
-                "head.png": "policy-reply.json",
-                "approach.png": "approach-reply.json",
-                "review.png": "review-reply.json",
-            }[image.name]
+            {"head.png": "policy-reply.json", "approach.png": "approach-reply.json"}[image.name]
         )
 
     def forbidden(*args, **kwargs):
@@ -167,7 +169,7 @@ def test_station_with_recorded_astra_answers(tmp_path, monkeypatch, veto):
         if veto:
             assert "Astra stopped" in app.info["message"]
         else:
-            assert app.info["astra_review"] == reply("review-reply.json")
+            assert app.info["astra_review"] == review
 
     assert calls == ["head.png", "approach.png"] + ([] if veto else ["review.png"])
     metrics = json.loads((tmp_path / "simulation-metrics.json").read_text())
@@ -179,4 +181,5 @@ def test_station_with_recorded_astra_answers(tmp_path, monkeypatch, veto):
             assert set(log["phase"]) == {"reach"}
             assert metrics["peak_lift_mm"] < 1
         else:
-            assert "hold" in log["phase"] and metrics["peak_lift_mm"] > 40
+            assert log["phase"][-1] == "hold" and "lower" not in log["phase"]
+            assert 40 < metrics["final_displacement_mm"][2] <= metrics["peak_lift_mm"]

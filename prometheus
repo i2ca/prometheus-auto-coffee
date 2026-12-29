@@ -6,37 +6,36 @@ export OPENBLAS_NUM_THREADS=1
 usage() {
     cat <<'HELP'
 Usage: ./prometheus [--config FILE] [command] [options]
-  --config FILE             Use this YAML file instead of the repository config.yaml
-  --show-config             Print effective settings and exit without opening devices
-  --no-FLAG                 Disable an enabled boolean, e.g. --no-video
-  --list-stages             Show the plan without starting the simulator
-  watch [--stage 0-5]       Play the recorded demo (default)
-  local [--video]           Run the fixed sequence in a 3D window
-  gpt [--video]             Use Codex and GPT-6.3 Astra for visual decisions
-  head [--video]            Fixed sequence with GPT localization via head camera only
-  head --real --stages 1    Web console for the physical G1 (read-only by default)
-  pickup-check              Open right-hand mug planning with live telemetry, no motion
-  pickup [--sim|--real]     Same Astra controller, simulated by default, planning only
-  pickup --sim --execute    Run a supervised mug pickup in MuJoCo with RGB-D and tactile feedback
-  pickup --real --execute   Enable supervised pickup on the physical G1
-  pickup --help             See --guide, --review, --cup X Y (simulation) and --video options
-  pickup --real --enable-poses  Supervised physical Jetson poses and read-only pickup planning
-  pickup --real --execute --level-table  Supervised pickup with depth, IMU and independent height check
-  coffee                    Seven MuJoCo controls with live read-only Prometheus feedback
-  gpt --real --stages 1     Same physical console, head camera only
-  head --real --help        Calibration and supervised trial options
-  head --dashboard-demo     Offline web console with a recorded image
-  head --dashboard-gpt      GPT-6.3 controls MuJoCo in the web console
-  configure [--help]        Prepare private camera and bench files in config/local
-  dex3 [--guided]           Observe right-hand pressure only, without motor commands
-  locate [--only mug]       Measure head-camera targets with GPT (no manipulation)
-  verify [folder]           Check the videos and logs in an episode (default demo)
+
+  coffee (default)          Run the selected coffee tasks in their fixed order
+  --config FILE             Select a profile instead of the repository config.yaml
+  --show-config             Print resolved settings without opening devices
+  --list-stages             Preview the nine tasks and device capabilities offline
+  --real_robot true         Use physical I/O throughout (default false, MuJoCo)
+  --only-task ID            Select a single numbered or named task
+  --start-at ID             Start at the first enabled task at or after ID
+  --resume FILE             Check the last completed task and restore/compare state
+  --execute                 Enable supervised pickup or run enabled simulator tasks
+  --headless                Suppress browser launch. Physical controls still need the console
+  --policy local|astra      Use offline checks or Astra visual decisions in simulation
+  --video / --no-video      Override head camera recording
+  --no-turn-on-kettle       Skip the switch. Add --human-kettle for simulated assistance
+  --help                    Use coffee --help for per-task and global flags
+
+  local | gpt | head        Coffee simulation shortcuts. Explicit hardware stays physical
+  pickup                    Standalone supervised RGB-D mug trial, ending with a raised hold
+  pickup-check              Read-only pickup console on the selected device
+  locate                    Locate landmarks in a photo or on the selected device
+  configure                 Prepare private files under config/local/
+  dex3 --real_robot true    Observe right-hand pressure without motor commands
+  watch [--stage 0-5]       Play archived five-stage clips
+  verify [folder]           Verify an archived five-stage recording
   test                      Run the offline tests
 
-For local, gpt and head, add --headless to skip the window and --through N
-to stop after stage N. Alternatively, choose robot stages with --stages 1,2,4,5.
-This simulates human assistance in stage 3. Add --wait-for-human to pause
-until Enter. Use --list-stages with these options to preview the plan.
+Examples:
+  ./prometheus --config config/coffee-local.yaml
+  ./prometheus --only-task 1 --execute --headless --policy local
+  ./prometheus --real_robot true --start-at 2 --list-stages
 HELP
 }
 case "${1:-}" in

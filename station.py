@@ -60,13 +60,16 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     def do_GET(self):
-        if self.path in FILES:
-            file = WEB / FILES[self.path]
+        files = getattr(getattr(self, "server", None), "files", FILES)
+        if self.path in files:
+            file = WEB / files[self.path]
             self.reply(200, file.read_bytes(), mimetypes.guess_type(file.name)[0])
         elif not self.authorized():
             self.reply(403, {"error": "Open the local URL printed in the terminal."})
         elif self.path == "/api/state":
             self.reply(200, self.server.station.snapshot())
+        elif files is not FILES and self.path != "/api/frame.jpg":
+            self.reply(404, {"error": "Unknown workflow endpoint"})
         elif self.path == "/api/coffee.jpg":
             frame = self.server.station.coffee_frame
             if frame is None:
@@ -120,6 +123,7 @@ class Console(ThreadingHTTPServer):
     def __init__(self, station, port):
         super().__init__(("127.0.0.1", port), Handler)
         self.station = station
+        self.files = getattr(station, "files", FILES)
         self.token = secrets.token_urlsafe(32)
         self.url = f"http://127.0.0.1:{self.server_port}/#{self.token}"
 

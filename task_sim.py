@@ -1,0 +1,202 @@
+"""Full coffee-scene adapter. Continue from measured contacts or a MuJoCo checkpoint."""
+
+from pathlib import Path
+
+import numpy as np
+
+import serving
+import skills
+from camera import snap
+from engine import TABLE, Sim, build, mj
+from monitor import Bench, tilt
+from task_checkpoint import restore_checkpoint, save_checkpoint
+from task_machine import KEYS, Blocked
+from vision import detect
+
+
+class SimTasks:
+    def __init__(self, options, folder, cancelled, publish):
+        self.options = options
+        self.folder = Path(folder)
+        self.cancelled = cancelled
+        self.publish = publish
+        self.scene = {k.replace("-", "_"): v for k, v in options["scene"].items() if v is not None}
+        self.sim = Sim(build(**self.scene))
+        self.initial = self.sim.q.copy()
+        self.bench = Bench(self.sim)
+        self.after, self.landmarks = None, {}
+        self.assistance = []
+        self.goal = options["serve-xy"] or serving.SERVE_XY
+        if options["resume"]:
+            self.after, self.landmarks = restore_checkpoint(
+                options["resume"], self.sim, self.bench, self.scene
+            )
+            if self.after not in KEYS:
+                raise ValueError("Unknown checkpoint task")
+        self.renderer = None
+        self.sim.hook = self._step
+
+    def __enter__(self):
+        self.renderer = mj.Renderer(self.sim.m, 720, 960)
+        try:
+            if self.after is None:
+                self.sim.wait(0.50, "Inspect the work surface")
+            self.publish(self.sim.action, self.metrics(), self.frame())
+            return self
+        except BaseException:
+            self.renderer.close()
+            raise
+
+    def __exit__(self, *args):
+        self.renderer.close()
+
+    def frame(self):
+        return snap(self.renderer, self.sim.d, "head_camera", self.bench.flow)
+
+    def metrics(self):
+        b = self.bench
+        return {
+            "Time (s)": round(self.sim.d.time, 2),
+            "Mug height (mm)": round(1000 * (b.cup.xpos[2] - TABLE), 1),
+            "Coffee (mL)": round(b.water.receiver_ml, 1),
+            "Heater (°C)": round(b.heat.temperature_C, 1),
+            "Kettle tilt (°)": round(tilt(b.jar), 1),
+            "Spill (mL)": round(b.water.spilled_ml, 2),
+        }
+
+    def _step(self, sim):
+        if self.cancelled.is_set():
+            raise InterruptedError("Simulation stopped.")
+        self.bench.update(sim)
+        if self.bench.prohibited or not np.isfinite(sim.d.qpos).all():
+            raise RuntimeError(f"Invalid motion during {sim.action}: {self.bench.prohibited}")
+        if sim.steps % 50 == 0 and (self.options["video"] or self.options["open-browser"]):
+            self.publish(sim.action, self.metrics(), self.frame())
+
+    def _target(self, name):
+        # Motion targets come from RGB. Object transforms are reserved for the verifier.
+        xy = detect(snap(self.renderer, self.sim.d, "mapa"), name)
+        self.landmarks[name] = xy.tolist()
+        return xy
+
+    def _valid(self, state):
+        b = self.bench
+        if b.prohibited or not np.isfinite(self.sim.d.qpos).all():
+            return False
+        hot = b.boiled and not b.heat.on and b.heat.temperature_C > 90
+        on_base = b.has("chaleira", "base_eletrica") and tilt(b.jar) < 5
+        mug_up = b.passed(1) and not b.has("copo", "mesa") and not b.has("copo", "coador")
+        filled = b.water.receiver_ml > 10 and b.water.spilled_ml < 0.1
+        if state == "initial":
+            return (
+                self.after is None
+                and np.max(abs(self.sim.d.qpos[:43] - self.initial)) < 0.06
+                and b.has("copo", "mesa")
+                and tilt(b.cup) < 4
+            )
+        if state == "pick_up_mug":
+            return mug_up and not filled
+        if state == "place_mug_under_filter":
+            return b.passed(2) and not filled
+        if state == "turn_on_kettle":
+            started = b.human_started or (b.peak_stroke > 0.0028 and b.peak_force > 0.5)
+            return b.passed(2) and on_base and started and (b.heat.on or hot)
+        if state == "wait_for_boil":
+            return b.passed(2) and on_base and hot
+        if state == "pick_up_kettle":
+            return b.passed(4) and hot and b.grip.wrapped and not filled
+        if state == "pour_water":
+            return b.passed(5) and filled and b.flow["flow_ml_s"] < 0.01
+        if state == "return_kettle":
+            return (
+                filled
+                and on_base
+                and b.passed(2)
+                and b.water.filter_ml < 0.05
+                and np.linalg.norm(b.jar.xpos[:2] - b.base.xpos[:2]) < 0.015
+                and not b.fingers("left", "chaleira")
+                and not b.grip.palm
+            )
+        if state == "pick_up_coffee":
+            return filled and mug_up and on_base and b.cup_error() > 0.09
+        if state == "serve_coffee":
+            return (
+                filled
+                and on_base
+                and b.has("copo", "mesa")
+                and not b.fingers("right", "copo")
+                and tilt(b.cup) < 5
+                and np.linalg.norm(b.cup.xpos[:2] - self.goal) < 0.015
+            )
+        return False
+
+    def check(self, task, *, before):
+        if before and task.id == "wait_for_boil" and self.options["human-kettle"]:
+            if not self.bench.activated and self._valid("place_mug_under_filter"):
+                self.bench.human_start()
+                self.assistance.append("Simulated operator turned on the kettle")
+        key = task.predecessor if before else task.id
+        if not self._valid(key):
+            if before:
+                raise Blocked(
+                    f"Cannot start {task.id}. Required: {task.requirement} "
+                    f"Check the scene or resume after {key}."
+                )
+            raise RuntimeError(f"Unverified result for {task.id}: {task.result}")
+        if before and self.options["policy"] == "astra":
+            from task_policy import approve
+
+            approve(
+                task,
+                self.frame(),
+                self.sim.d.qpos[:43],
+                self.sim.d.qvel[:43],
+                self.folder,
+                self.cancelled,
+            )
+
+    def perform(self, task):
+        s, b = self.sim, self.bench
+        match task.id:
+            case "pick_up_mug":
+                skills.pick_cup(s, self._target("mug"))
+            case "place_mug_under_filter":
+                skills.place_cup(s, self._target("grounds"), self._target("mug"))
+            case "turn_on_kettle":
+                skills.press_switch(s, self._target("switch"))
+                return
+            case "wait_for_boil":
+                for _ in range(125):
+                    if b.boiled or not b.heat.on:
+                        break
+                    s.wait(0.04, "Wait for automatic shutoff")
+                if not b.boiled:
+                    raise Blocked("No automatic shutoff detected.")
+            case "pick_up_kettle":
+                skills.pick_kettle(s, self._target("lid"))
+            case "pour_water":
+                skills.pour(s, self._target("grounds"))
+            case "return_kettle":
+                serving.return_kettle(s, self.landmarks["lid"])
+                for _ in range(100):
+                    if b.water.filter_ml < 0.05:
+                        break
+                    s.wait(0.1, "Wait for the last drops")
+                return
+            case "pick_up_coffee":
+                serving.lift_coffee(s, self.landmarks["grounds"])
+                return
+            case "serve_coffee":
+                serving.serve_coffee(s, self.goal)
+                return
+            case _:
+                raise ValueError(task.id)
+        s.wait(0.56)
+
+    def commit(self, task):
+        if self.cancelled.is_set():
+            raise InterruptedError("Stopped before checkpoint.")
+        path = self.folder / "checkpoints" / f"{task.number:02d}-{task.id}.json"
+        save_checkpoint(path, self.sim, self.bench, task.id, self.scene, self.landmarks)
+        self.publish(self.sim.action, self.metrics(), self.frame())
+        print(f"Passed {task.number}/9 {task.id} · {path}", flush=True)

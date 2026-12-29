@@ -6,83 +6,39 @@ from pathlib import Path
 
 import yaml
 
-from stages import needs_human, validate
+from task_machine import KEYS, task_id
 
 DEFAULT_FILE = Path(__file__).with_name("config.yaml")
-HOST = "192.168.123.164"
-STAGE_FLAGS = {"through": None, "stages": None, "list-stages": False}
-SCENE = {"cup": None, "filter-xy": None, "kettle": None}
-MONITOR = {
-    "port": 0,
-    "open-browser": True,
+GLOBAL = {
+    "real_robot": False,
+    "execute": False,
+    "policy": "astra",
     "video": False,
+    "open-browser": True,
+    "port": 0,
     "robot-host": None,
     "calibration": None,
     "bench": None,
+    "enable-poses": False,
     "list-stages": False,
+    "start-at": None,
+    "resume": None,
+    "human-kettle": False,
+    "serve-xy": None,
 }
-
-# A selected file is independent of edits in config.yaml. These defaults preserve
-# the original launcher behavior for keys omitted from a partial profile.
-DEFAULTS = {
-    "pickup": {
-        "real": False,
-        "execute": False,
-        "guide": False,
-        "review": False,
-        "level-table": False,
-        "cup": None,
-        "enable-poses": False,
-        **MONITOR,
-        **STAGE_FLAGS,
-    },
-    "simulation": {
-        "window": True,
-        "video": False,
-        **STAGE_FLAGS,
-        "wait-for-human": False,
-        **SCENE,
-    },
-    "dashboard": {
-        **MONITOR,
-        "port": 8091,
-        "open-browser": False,
-        **STAGE_FLAGS,
-        "initial-pose": False,
-        "execute": False,
-    },
-    "monitor": MONITOR,
-    "locate": {"image": None, "only": None, **SCENE},
+SCENE = {"cup": None, "filter-xy": None, "kettle": None}
+SECTIONS = {
+    "tasks": dict.fromkeys(KEYS, True),
+    "scene": SCENE,
+    "pickup": {"guide": False, "review": False, "level-table": False},
+    "locate": {"image": None, "only": None},
     "watch": {"stage": 0, "verify": False},
-    "configure": {
-        "bench": None,
-        "zed": None,
-        "robot-host": HOST,
-        "read-d435i": False,
-        "d435i-urdf": None,
-        "replace": False,
-    },
-    "dex3": {"robot-host": HOST, "guided": False},
     "verify": {"folder": "demo"},
+    "configure": {"zed": None, "read-d435i": False, "d435i-urdf": None, "replace": False},
+    "dex3": {"guided": False},
 }
-COMMANDS = {
-    "pickup": "pickup",
-    "local": "simulation",
-    "gpt": "simulation",
-    "head": "simulation",
-    "stages": "simulation",
-    "real": "dashboard",
-    "dashboard-demo": "dashboard",
-    "dashboard-gpt": "dashboard",
-    "coffee": "monitor",
-    "pickup-check": "monitor",
-    "locate": "locate",
-    "watch": "watch",
-    "configure": "configure",
-    "dex3": "dex3",
-    "verify": "verify",
-}
-INVERSE = {"real": "--sim", "open-browser": "--headless", "window": "--headless"}
+DEFAULTS = GLOBAL | SECTIONS
+PAIRS = (*SCENE, "serve-xy")
 
 
 class ProfileLoader(yaml.SafeLoader):
@@ -107,83 +63,80 @@ class ProfileLoader(yaml.SafeLoader):
         return result
 
 
-def check_value(key, value, default):
+def checked(key, value, default):
     if value is None and default is None:
         return None
     if isinstance(default, bool):
         if type(value) is not bool:
             raise ValueError("expected true or false")
-    elif key in SCENE:
+    elif key == "start-at":
+        return task_id(value)
+    elif key in PAIRS:
         if not (
             isinstance(value, list)
             and len(value) == 2
             and all(type(v) in (int, float) and math.isfinite(v) for v in value)
         ):
             raise ValueError("expected a finite [X, Y] pair in meters")
-    elif key == "stages":
-        if type(value) is int:
-            value = [value]
-        if isinstance(value, str):
-            value = [int(v) for v in value.split(",")]
-        if not isinstance(value, list) or not all(type(v) is int for v in value):
-            raise ValueError("expected a list of integer stage numbers")
-        validate(value)
-    elif key in ("through", "stage", "port"):
-        low, high = {"through": (1, 5), "stage": (0, 5), "port": (0, 65535)}[key]
-        if type(value) is not int or not low <= value <= high:
-            raise ValueError(f"expected an integer from {low} to {high}")
+    elif key in ("stage", "port"):
+        high = 5 if key == "stage" else 65535
+        if type(value) is not int or not 0 <= value <= high:
+            raise ValueError(f"expected an integer from 0 to {high}")
+    elif key == "policy":
+        if value not in ("astra", "local"):
+            raise ValueError("expected astra or local")
     elif not isinstance(value, str) or not value.strip() or "\x00" in value:
         raise ValueError("expected a non-empty string")
     return value
 
 
-def load(path: Path):
+def validate(data, schema=DEFAULTS, prefix=""):
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected a mapping for {prefix or 'the profile'}")
+    for key, value in data.items():
+        if key not in schema:
+            raise ValueError(f"Unknown option {prefix}{key}. See config.yaml for valid settings.")
+        if isinstance(schema[key], dict):
+            validate(value, schema[key], key + ".")
+        else:
+            try:
+                data[key] = checked(key, value, schema[key])
+            except ValueError as exc:
+                raise ValueError(f"{prefix}{key}: {exc}") from exc
+
+
+def load(path):
     try:
         data = yaml.load(path.read_text(encoding="utf-8"), Loader=ProfileLoader)
-        if not isinstance(data, dict):
-            raise ValueError("expected a YAML mapping of command sections")
-        command = data.pop("command", "watch")
-        if not isinstance(command, str) or command not in COMMANDS:
-            raise ValueError(f"unknown command {command!r}")
-        for section, values in data.items():
-            if section not in DEFAULTS or not isinstance(values, dict):
-                raise ValueError(f"expected a known section with a mapping, got {section!r}")
-            for key, value in values.items():
-                if key not in DEFAULTS[section]:
-                    raise ValueError(f"unknown option {section}.{key}")
-                try:
-                    values[key] = check_value(key, value, DEFAULTS[section][key])
-                except ValueError as exc:
-                    raise ValueError(f"{section}.{key}: {exc}") from exc
-        return command, data
+        validate(data)
     except (OSError, ValueError, OverflowError, yaml.YAMLError) as exc:
         raise ValueError(f"{path}: {exc}") from exc
+    result = GLOBAL | data
+    for name, fields in SECTIONS.items():
+        defaults = dict.fromkeys(KEYS, False) if name == "tasks" and name in data else fields
+        result[name] = defaults | data.get(name, {})
+    return result
 
 
-def overrides(command, argv):
-    """Only explicitly supplied CLI keys participate in the merge."""
-    parser = argparse.ArgumentParser(
-        prog=f"./prometheus {command}",
-        allow_abbrev=False,
-        argument_default=argparse.SUPPRESS,
-        description=f"Override the {COMMANDS[command]} section of config.yaml.",
-        epilog="Use --config FILE to select a profile, --show-config to preview it. "
-        "See config.yaml for flag descriptions and units.",
-    )
-    for key, default in DEFAULTS[COMMANDS[command]].items():
-        if command == "stages" and key not in (*STAGE_FLAGS, "wait-for-human"):
+def boolean(value):
+    if value.lower() not in ("true", "false"):
+        raise argparse.ArgumentTypeError("use true or false")
+    return value.lower() == "true"
+
+
+def add_flags(parser, fields):
+    for key, default in fields.items():
+        if key == "real_robot":
             continue
-        flag = "--" + key
+        flag = "--" + key.replace("_", "-")
         if isinstance(default, bool):
-            group = parser.add_mutually_exclusive_group() if key in INVERSE else parser
+            group = parser.add_mutually_exclusive_group() if key == "open-browser" else parser
             group.add_argument(flag, dest=key, action=argparse.BooleanOptionalAction)
-            if key in INVERSE:
-                group.add_argument(INVERSE[key], dest=key, action="store_false")
-        elif key in SCENE:
+            if key == "open-browser":
+                group.add_argument("--headless", dest=key, action="store_false")
+        elif key in PAIRS:
             parser.add_argument(flag, dest=key, type=float, nargs=2, metavar=("X", "Y"))
-        elif key == "stages":
-            parser.add_argument(flag, dest=key, nargs="+", metavar="N")
-        elif key in ("stage", "through", "port"):
+        elif key in ("port", "stage"):
             parser.add_argument(flag, dest=key, type=int)
         elif key == "folder":
             parser.add_argument("folder", nargs="?")
@@ -191,57 +144,79 @@ def overrides(command, argv):
             parser.add_argument(flag, dest=key)
         if default is None:
             parser.add_argument("--no-" + key, dest=key, action="store_const", const=None)
-    cli = vars(parser.parse_args(argv))
-    if cli.get("stages"):
-        cli["stages"] = ",".join(cli["stages"])
-    return cli
 
 
 def resolve(command, data, argv):
-    section = COMMANDS[command]
-    defaults = DEFAULTS[section]
-    opts = defaults | data.get(section, {})
-    cli = overrides(command, argv)
-    for key, value in cli.items():
-        cli[key] = check_value(key, value, defaults[key])
-    if cli.get("stages") and "through" not in cli:
-        opts["through"] = None
-    if cli.get("through") and "stages" not in cli:
-        opts["stages"] = None
-    if section == "simulation" and ("through" in cli or "stages" in cli):
-        if not needs_human(cli.get("stages") or []):
-            opts["wait-for-human"] = False
-    if command == "pickup":
-        # Changing devices never transfers motion authority, sensor profiles or placements.
-        changing_device = "real" in cli and cli["real"] != opts["real"]
-        if changing_device:
-            for key in ("execute", "enable-poses", "robot-host", "bench", "calibration", "cup"):
-                opts[key] = defaults[key]
-        if cli.get("execute") is False or (changing_device and not cli.get("execute")):
-            for key in ("guide", "review", "level-table"):
-                opts[key] = False
-    if section == "dashboard" and cli.get("execute") is False:
-        opts["initial-pose"] = False
-    opts.update(cli)
-    if opts.get("through") and opts.get("stages"):
-        raise ValueError("choose --through or --stages, not both")
-    if section in ("pickup", "dashboard"):
-        if opts["through"] not in (None, 1) or opts["stages"] not in (None, [1]):
-            raise ValueError("Only stage 1 is supported in this console")
-    if section == "simulation" and opts["wait-for-human"] and not needs_human(opts["stages"] or []):
-        raise ValueError("--wait-for-human requires a plan such as --stages 1,2,4,5")
-    if command == "pickup":
-        if opts["real"] and opts["cup"] is not None:
-            raise ValueError("--cup is available only on the simulated robot")
-        if not opts["real"] and any(
-            opts[k] is not None for k in ("robot-host", "bench", "calibration")
-        ):
-            raise ValueError("simulation cannot use physical connection or calibration options")
-        if opts["enable-poses"] and (not opts["real"] or opts["execute"]):
-            raise ValueError("--enable-poses requires --real and excludes --execute")
-        if not opts["execute"] and (opts["guide"] or opts["review"] or opts["level-table"]):
-            raise ValueError("--guide, --review and --level-table require --execute")
+    """Parse only supplied flags, keeping every section independent of the device."""
+    parser = argparse.ArgumentParser(
+        prog=f"./prometheus {command}",
+        allow_abbrev=False,
+        argument_default=argparse.SUPPRESS,
+        description="Override config.yaml. Use --config FILE to select another profile.",
+        epilog="Use --show-config for a preview. Task numbers and names are listed by --list-stages.",
+    )
+    device = parser.add_mutually_exclusive_group()
+    device.add_argument(
+        "--real_robot",
+        "--real-robot",
+        nargs="?",
+        type=boolean,
+        const=True,
+        help="Select the physical robot for all active tasks (default false)",
+    )
+    device.add_argument("--real", action="store_true", dest="real_robot", help="Physical I/O alias")
+    device.add_argument("--sim", "--no-real-robot", action="store_false", dest="real_robot")
+    add_flags(parser, GLOBAL)
+    groups = []
+    if command in ("coffee", "local", "head", "gpt"):
+        groups += ["tasks", "scene", "pickup"]
+        parser.add_argument("--only-task", type=task_id, metavar="ID")
+    elif command in ("pickup", "pickup-check"):
+        groups += ["pickup"]
+        add_flags(parser, {"cup": None})
+    elif command == "locate":
+        groups += ["scene", "locate"]
+    elif command in SECTIONS:
+        groups += [command]
+    for section in groups:
+        add_flags(parser, SECTIONS[section])
+    cli = vars(parser.parse_args(argv))
+    if "only_task" in cli:
+        name = cli.pop("only_task")
+        if cli.keys() & set(KEYS):
+            parser.error("--only-task excludes individual task switches")
+        data["tasks"] = {task: task == name for task in KEYS}
+    if command in ("pickup", "pickup-check"):
+        data["tasks"] = {task: task == KEYS[0] for task in KEYS}
+        if "cup" in cli:
+            data["scene"]["cup"] = cli.pop("cup")
+    if command in ("local", "gpt", "head"):
+        data["policy"] = "local" if command == "local" else "astra"
+        if not cli.get("real_robot", data["real_robot"]):
+            data["execute"] = True
     if command == "stages":
-        opts = {k: opts[k] for k in (*STAGE_FLAGS, "wait-for-human")}
-        opts["list-stages"] = True
-    return opts
+        cli["list-stages"] = True
+    if cli.get("execute") is False:
+        data["pickup"] = dict.fromkeys(SECTIONS["pickup"], False)
+    for section in groups:
+        for key in SECTIONS[section]:
+            if key in cli:
+                data[section][key] = cli.pop(key)
+    if command == "pickup-check" and (cli.get("execute") or cli.get("enable-poses")):
+        parser.error("pickup-check is read-only")
+    if command == "pickup-check":
+        cli.update(execute=False)
+        cli["enable-poses"] = False
+    if cli.get("real_robot") is False and cli.get("enable-poses"):
+        parser.error("Pose controls require physical I/O")
+    if "real_robot" in cli and not cli["real_robot"] and "enable-poses" not in cli:
+        data["enable-poses"] = False
+    if cli.get("real_robot", data["real_robot"]) and any(
+        token.split("=")[0] in ("--cup", "--kettle", "--filter-xy") for token in argv
+    ):
+        parser.error("A simulated placement cannot be used on the physical robot")
+    data.update(cli)
+    validate(data)
+    if data["enable-poses"] and (not data["real_robot"] or data["execute"]):
+        parser.error("--enable-poses requires physical I/O without --execute")
+    return data

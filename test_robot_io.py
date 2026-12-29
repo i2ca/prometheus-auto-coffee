@@ -183,14 +183,41 @@ def test_no_execution_on_stop_or_unbounded_reply(tmp_path, observations, policy,
     )
 
 
+def test_review_needs_a_distinct_image_after_the_stop(tmp_path, observations, monkeypatch):
+    import pickup_review
+
+    frames, state = observations
+    review = PickupReview(tmp_path, frames[0], state)
+    hold = replace(frames[1], timestamp=100, received=1)
+    review.sample("hold", hold, state, [3, 3])
+    final = replace(frames[2], timestamp=101, received=2)
+    queue = iter([hold, final])
+    camera = SimpleNamespace(latest=lambda: next(queue))
+    clock = SimpleNamespace(time=lambda: 100.5, monotonic=lambda: 1.5)
+    monkeypatch.setattr(pickup_review, "time", clock)
+    assert review.final_frame(camera, Event()) is final
+
+    stop = Event()
+    stop.set()
+    with pytest.raises(RuntimeError, match="cancelled"):
+        review.final_frame(camera, stop)
+
+    clock.monotonic = iter([1.5, 1.6, 2.0]).__next__
+    with pytest.raises(ValueError, match="No new head image"):
+        review.final_frame(SimpleNamespace(latest=lambda: hold), Event())
+
+
 def test_review_cannot_return_motion(tmp_path, observations, policy):
     frames, state = observations
     review = PickupReview(tmp_path, frames[0], state)
-    for index, stage in enumerate(("close", "hold", "lowered"), start=1):
+    for index, stage in enumerate(("close", "hold", "final"), start=1):
         review.sample(stage, frames[index], state, [3.0, 4.0])
     result = {"outcome": "uncertain", "reason": "Hand occlusion."}
     policy.extend([result, dict(result, command="lift_mug")])
     assert review.assess(Event()) == result
+    samples = json.loads((tmp_path / "review-observations.json").read_text())
+    assert set(samples) == {"before", "close", "hold", "final"}
+    assert "lowering" not in (tmp_path / "review-prompt.txt").read_text()
     with pytest.raises(ValueError, match="assessment"):
         review.assess(Event())
     stop = Event()

@@ -1,0 +1,38 @@
+[
+  {
+    "action": "pick_up_mug",
+    "evidence": "The empty white mug is upright and unobstructed within reach of the open right hand."
+  },
+  {
+    "action": "place_mug_under_filter",
+    "evidence": "The right hand holds the empty mug upright beside the clear platform beneath the filter."
+  },
+  {
+    "action": "turn_on_kettle",
+    "evidence": "The mug is centered beneath the filter, both hands are clear, and the kettle rests on its base with the red switch unobstructed."
+  },
+  {
+    "action": "wait_for_boil",
+    "evidence": "The kettle is upright on its base and both hands are clear of the orange switch."
+  },
+  {
+    "action": "pick_up_kettle",
+    "evidence": "The kettle is upright on its base with its handle accessible, and the mug remains beneath the filter."
+  },
+  {
+    "action": "pour_water",
+    "evidence": "The kettle is raised upright beside the filter, and the mug remains directly beneath it."
+  },
+  {
+    "action": "return_kettle",
+    "evidence": "The kettle is upright above its base with no visible pour, and coffee is visible in the mug."
+  },
+  {
+    "action": "pick_up_coffee",
+    "evidence": "The kettle is on its base, coffee is visible in the upright mug beneath the filter, and the right hand is open and clear."
+  },
+  {
+    "action": "serve_coffee",
+    "evidence": "The right hand holds the coffee-filled mug upright and clear of the filter."
+  }
+]

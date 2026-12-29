@@ -6,10 +6,11 @@ Work in `~/humanoid/prometheus-auto-coffee`. Speak Brazilian Portuguese with Alb
 
 Develop **one controller** for the simulated and physical Prometheus. The [shared pickup guide](docs/shared-pickup.md) explains how the operator, Astra and the local servo cooperate. Start with the empty mug. The [DGX changes](https://github.com/i2ca/prometheus-auto-coffee/commit/95195e0) introduced D435i depth, pose presets and checks for the physical right-hand trial. The shared controller now uses these observations through either device adapter.
 
-- Use `./prometheus pickup --sim` on the development machine. **The shipped profile selects simulation.** Pickup requires `--real` or an explicitly named physical [profile](README.md#configure-a-run) for physical I/O. Check `--show-config` before running a new profile. Do not commit private station files.
-- Keep policy, image interpretation, planning, control, feedback and recording common. Add I/O to [robot_io.py](robot_io.py) and its adapters. Never send a simulated object pose to the controller or replay simulator targets on hardware.
-- [Stage 1](docs/shared-pickup.md) is the only shared manipulation skill. The [five-stage demo](docs/skills.md) includes a kettle handle grasp and optional human heating with `--stages 1,2,4,5`. The real switch placement differs. [Original request](docs/initial-prompt.md) · [Sources and wikis](docs/sources.md).
-- The older `./prometheus coffee` console connects to physical streams even though its task buttons run simulation. `pickup-check` and `dex3` also contact hardware. Avoid these for simulator-only work.
+- `./prometheus` opens the [nine-task workflow](docs/workflow.md). [task_machine.py](task_machine.py) defines the canonical order, entry conditions and outcomes. Select tasks in the YAML `tasks` section. A disabled task runs no motion and supplies no result. Check the required starting state after every gap.
+- The default device is MuJoCo. Physical I/O requires explicit `--real_robot true` at launch (`pickup --real` is the legacy form). YAML alone cannot opt into hardware. Use `--show-config` to verify the active device, execution and pose options before trying a new profile. Keep station files private.
+- Use `./prometheus pickup --sim` for shared task 1 calibration. Keep policy, image interpretation, planning, control, feedback and recording common. Add I/O to [robot_io.py](robot_io.py) and its adapters. Never send a simulated object pose to the shared controller or replay simulator targets on hardware.
+- Task 1 ends with a raised mug and closed finger targets after a bounded hold. A latched stop ends active control and can drop the mug. Never assume grip persists or continue sending motion commands after the stop. Tasks 2–9 have simulated motion only. [task_hardware.py](task_hardware.py) checks live physical observations and explicit operator confirmations of external results. The real kettle switch differs from the simulation.
+- The [five-stage demo](docs/skills.md) is a separate legacy simulation. [Original request](docs/initial-prompt.md) · [Sources and wikis](docs/sources.md).
 
 ## Resume offline
 
@@ -22,16 +23,20 @@ git log -1 --oneline
 uname -m
 ./prometheus test
 ./prometheus verify
-./prometheus pickup --sim --list-stages
-./prometheus pickup --real --list-stages
+./prometheus --list-stages
+./prometheus --real_robot true --list-stages
 .venv/bin/python -c 'from gpt_cli import resolve_codex; print(resolve_codex())'
 ```
 
-Both previews exit before connecting. CLI discovery checks PATH and native VS Code bundles for Linux x64 and ARM64. A model call consumes quota. For a requested end-to-end test with synthetic images, use `./prometheus pickup --sim --execute --guide --review --video`. See the [recorded trial](demo/pickup/head.mp4) and [independent measurements](demo/pickup/simulation-metrics.json). The new guidance and review were exercised in simulation only.
+Both previews exit before connecting. CLI discovery checks PATH and native VS Code bundles for Linux x64 and ARM64. A model call consumes quota. For a requested shared pickup test with synthetic images, use `./prometheus pickup --sim --execute --guide --review --video` or `./prometheus pickup --config config/pickup-sim.yaml`. Select the station on the command line. YAML has no command selector. See the [recorded trial](demo/pickup/head.mp4) and [independent measurements](demo/pickup/simulation-metrics.json). The new guidance and review were exercised in simulation only.
 
 ## On the DGX
 
-Read the [physical operator guide](docs/real-robot.md) and the sibling `../UnifoLM-WLA-Prometheus/docs/wiki/Robo-G1.md`. When live observation is requested, begin with `./prometheus pickup --real` in read-only Shadow. Verify the actual D435i stream, aligned depth, timestamps, joint and Dex3 readings, thermal channels and stop state. Check the **measured** profiles in `config/local/`. Never overwrite them with simulation values. Confirm that sharing images and telemetry is appropriate before requesting Astra.
+Read the [physical operator guide](docs/real-robot.md) and the sibling `../UnifoLM-WLA-Prometheus/docs/wiki/Robo-G1.md`. When live observation is requested, begin with the shipped defaults and `./prometheus pickup --real_robot true` in read-only Shadow. Verify the actual D435i stream, aligned depth, timestamps, joint and Dex3 readings, thermal channels and stop state. Check the **measured** profiles in `config/local/`. Never overwrite them with simulation values. Confirm that sharing images and telemetry is appropriate before requesting Astra.
+
+Physical multi-task runs default to read-only observation. With `--execute` and task 1 first, the supervised pickup requires its own local approval. After a confirmed stop and a measured pickup reference, the trial console closes and a new read-only observation console opens. Check the new URL and verify the actual grip again. The separate `--enable-poses` console takes priority. Restart without that option for the workflow.
+
+To resume observation, match the device, station and preceding task. For example, `./prometheus --real_robot true --resume runs/real-.../checkpoints/01-pick_up_mug.json` provides a physical reference for task 2. Replace the placeholder with the recorded run directory. A local operator must check the actual posture and scene even with a file. Without a file, use `--start-at` and confirm the required state explicitly. No checkpoint authorizes movement.
 
 In the measured initial pose with an open right hand, compare a fresh plan against independent mug and table measurements. Report missing inputs, discrepancies and interlock messages. Keep private URLs, images, calibration, credentials and runs local. Use [Station.snapshot](real.py) and [the web UI](web/station.js) to extend feedback.
 

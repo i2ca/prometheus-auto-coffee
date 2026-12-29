@@ -1,0 +1,117 @@
+{
+  "backend": "sim",
+  "phase": "finished",
+  "action": "Coffee ready for pickup",
+  "metrics": {
+    "Time (s)": 63.01,
+    "Mug height (mm)": -0.0,
+    "Coffee (mL)": 98.2,
+    "Heater (\u00b0C)": 97.4,
+    "Kettle tilt (\u00b0)": 0.0,
+    "Spill (mL)": 0.0
+  },
+  "message": "All enabled tasks passed their measured checks.",
+  "policy": "astra",
+  "recording": false,
+  "execute": true,
+  "challenge": null,
+  "can_start": false,
+  "attestation": null,
+  "confirm_path": null,
+  "tasks": [
+    {
+      "number": 1,
+      "id": "pick_up_mug",
+      "title": "Pick up the mug",
+      "requirement": "Ready posture, empty open hands and an upright empty mug in reach.",
+      "status": "passed"
+    },
+    {
+      "number": 2,
+      "id": "place_mug_under_filter",
+      "title": "Place the mug under the filter",
+      "requirement": "Empty mug lifted upright in the right hand.",
+      "status": "passed"
+    },
+    {
+      "number": 3,
+      "id": "turn_on_kettle",
+      "title": "Turn on the kettle",
+      "requirement": "Mug centered under the filter, released and right hand clear.",
+      "status": "passed"
+    },
+    {
+      "number": 4,
+      "id": "wait_for_boil",
+      "title": "Wait for the water to boil",
+      "requirement": "Kettle on its base, heating started, hand clear of the switch.",
+      "status": "passed"
+    },
+    {
+      "number": 5,
+      "id": "pick_up_kettle",
+      "title": "Pick up the kettle",
+      "requirement": "Boiling confirmed, heater off, kettle upright on its base.",
+      "status": "passed"
+    },
+    {
+      "number": 6,
+      "id": "pour_water",
+      "title": "Pour hot water over the grounds",
+      "requirement": "Hot kettle lifted upright by its handle, mug still under the filter.",
+      "status": "passed"
+    },
+    {
+      "number": 7,
+      "id": "return_kettle",
+      "title": "Return the kettle to its base",
+      "requirement": "Coffee in the mug, flow stopped and kettle held upright after pouring.",
+      "status": "passed"
+    },
+    {
+      "number": 8,
+      "id": "pick_up_coffee",
+      "title": "Pick up the filled mug",
+      "requirement": "Kettle on its original base, hand withdrawn, coffee drained into the mug.",
+      "status": "passed"
+    },
+    {
+      "number": 9,
+      "id": "serve_coffee",
+      "title": "Set the mug down for pickup",
+      "requirement": "Filled mug held clear of the filter, upright in the right hand.",
+      "status": "passed"
+    }
+  ],
+  "current": null,
+  "assistance": [],
+  "measurements": {
+    "t": 63.01,
+    "cup_mm": -0.0,
+    "error_mm": 321.91,
+    "cup_deg": 0.0,
+    "cup_fingers": 0,
+    "supported_s": 0.0,
+    "stroke_mm": 5.63,
+    "force_N": 1.14,
+    "activated": true,
+    "boiled": true,
+    "temp_C": 97.36,
+    "lift_mm": -0.11,
+    "jar_fingers": 0,
+    "handle_fingers": 0,
+    "palm_on_handle": false,
+    "fingers_through_handle": false,
+    "wrapped_s": 0.0,
+    "jar_deg": 0.04,
+    "max_deg": 66.57,
+    "spout_max_mm": 3.0,
+    "jet_s": 5.32,
+    "discharge_ml": 123.24,
+    "received_ml": 98.24,
+    "lost_ml": 0.0,
+    "prohibited": [],
+    "hand_wrist_jar_penetration_mm": 0.41,
+    "max_overlap_mm": 0.91
+  }
+}

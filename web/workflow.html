@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Coffee workflow · Prometheus</title>
+  <link rel="stylesheet" href="/station.css">
+  <link rel="stylesheet" href="/workflow.css">
+  <script src="/workflow.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="layout row">
+      <div class="identity row">
+        <svg viewBox="0 0 40 40" width="38" height="38" aria-hidden="true">
+          <rect width="40" height="40" rx="11" fill="#102f40"/>
+          <path d="M10 12h17l5 7-4 8H12l-4-8 2-7Z" fill="none" stroke="#99f5de" stroke-width="2.5" stroke-linejoin="round"/>
+          <path d="M14 18v3m12-3v3M16 31h8" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/>
+        </svg>
+        <strong>Prometheus</strong>
+        <span>Coffee workflow</span>
+      </div>
+      <div class="row">
+        <span id="mode" class="badge">Connecting</span>
+        <button id="stop" aria-keyshortcuts="Escape" hidden>
+          <svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="4" width="12" height="12" rx="2" fill="currentColor"/></svg>
+          Stop simulation
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="layout">
+    <p id="read-only" hidden>Observation only · No motor commands</p>
+    <p id="connection" role="alert" hidden></p>
+    <section class="camera panel" aria-label="Camera and feedback">
+      <div class="camera-bar row">
+        <h2>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4l2-3h6l2 3h4v13H3Z"/><circle cx="12" cy="13" r="4"/></svg>
+          Head camera
+        </h2>
+        <div class="row">
+          <span id="recording" class="dot badge" hidden>Recording</span>
+          <span id="feed" class="dot badge">Connecting</span>
+        </div>
+      </div>
+      <div class="viewer">
+        <canvas id="frame" width="640" height="480" aria-label="Head camera image" hidden></canvas>
+        <div id="offline"><p id="camera-message">Waiting for a camera frame</p></div>
+      </div>
+      <div class="action">
+        <div class="row">
+          <h2>Current action</h2>
+          <span class="badge" id="policy" hidden></span>
+        </div>
+        <p id="action">Waiting for station data</p>
+      </div>
+      <dl class="metrics" id="metrics" aria-label="Measurements" hidden></dl>
+    </section>
+
+    <aside>
+      <section class="panel summary" aria-labelledby="title">
+        <div class="row">
+          <span class="eyebrow" id="step">Coffee workflow</span>
+          <span id="phase" class="badge">Connecting</span>
+        </div>
+        <h1 id="title">Coffee workflow</h1>
+        <p id="message" role="status"></p>
+        <div class="requirement" id="entry" hidden>
+          <strong>Starting condition</strong>
+          <p id="requirement"></p>
+        </div>
+        <div id="controls" hidden>
+          <label><input type="checkbox" id="confirm" autocomplete="off">I checked the selected tasks and starting pose.</label>
+          <button id="start" disabled>Start simulation</button>
+        </div>
+        <div id="observation" hidden>
+          <label><input type="checkbox" id="witness" autocomplete="off"><span id="attestation"></span></label>
+          <button id="report" disabled></button>
+        </div>
+        <p id="hint" class="caption" hidden>Press Escape to stop the simulation.</p>
+        <p id="error" role="alert" hidden></p>
+      </section>
+
+      <section class="panel sequence" aria-labelledby="sequence-title">
+        <div class="sequence-head">
+          <div class="row">
+            <h2 id="sequence-title">Task sequence</h2>
+            <span id="count" class="numeric"></span>
+          </div>
+          <progress aria-label="Enabled tasks passed or observed" id="progress" max="1" value="0"></progress>
+        </div>
+        <ol id="sequence"></ol>
+        <template id="task">
+          <li>
+            <details>
+              <summary>
+                <span class="num numeric"></span>
+                <span class="name"></span>
+                <span class="status badge"></span>
+              </summary>
+              <p class="condition"></p>
+            </details>
+          </li>
+        </template>
+      </section>
+    </aside>
+  </main>
+</body>
+</html>

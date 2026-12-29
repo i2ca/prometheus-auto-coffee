@@ -108,7 +108,7 @@ def bridge(monkeypatch):
     return FakeBridge(clock)
 
 
-def test_measured_start_slew_and_return(plan, bridge, monkeypatch):
+def test_measured_start_slew_and_raised_hold(plan, bridge, monkeypatch):
     run_trial(plan, bridge, lambda: None, bridge.report)
     stamps, targets = zip(*bridge.sent)
     assert bridge.armed and bridge.reports[-1]["progress"] == pytest.approx(1)
@@ -123,16 +123,17 @@ def test_measured_start_slew_and_return(plan, bridge, monkeypatch):
         "close",
         "lift",
         "hold",
-        "lower",
     ]
-    close, lift, hold, lower = plan.segments[-4:]
-    np.testing.assert_allclose(lower.samples, lift.samples[::-1])
-    np.testing.assert_allclose(targets[-1], close.samples[-1])
-    np.testing.assert_allclose(hold.samples[-1], lift.samples[-1])
+    close, lift, hold = plan.segments[-3:]
+    assert hold.duration == pytest.approx(1.0)
+    assert stamps[-1] <= plan.duration + 0.3
+    np.testing.assert_allclose(targets[-1], lift.samples[-1])
+    np.testing.assert_allclose(targets[-1][7:], close.samples[-1, 7:])
+    np.testing.assert_allclose(hold.samples, np.tile(lift.samples[-1], (2, 1)))
     # The supplied camera center is different from the default simulated mug.
     # Check the wrist in the pelvis frame against the calibrated offset.
     monkeypatch.setattr(plan.sim, "q", plan.sim.q.copy())
-    for segment, z in ((close, 0.057), (lift, 0.112), (lower, 0.057)):
+    for segment, z in ((close, 0.057), (lift, 0.112), (hold, 0.112)):
         plan.sim.q[29:43] = segment.samples[-1]
         wrist, _ = plan.sim.pose("right")
         relative = wrist - plan.sim.m.body("pelvis").pos
@@ -146,11 +147,11 @@ def test_no_lift_without_sustained_opposed_tactile_feedback(plan, bridge, issue)
     with pytest.raises(RuntimeError, match="pressure|contact"):
         run_trial(plan, bridge, lambda: None, bridge.report)
     assert bridge.armed
-    assert plan.segments[-3].label not in [r["step"] for r in bridge.reports]
+    assert plan.segments[-2].label not in [r["step"] for r in bridge.reports]
     np.testing.assert_allclose(bridge.sent[-1][1][:7], plan.segments[3].samples[0, :7])
 
 
-@pytest.mark.parametrize("segment, issue", [(1, "early"), (4, "thumb only")])
+@pytest.mark.parametrize("segment, issue", [(1, "early"), (4, "thumb only"), (5, "thumb only")])
 def test_unexpected_touch_and_loss_of_grip_stop_immediately(plan, bridge, segment, issue):
     def report(**info):
         bridge.report(**info)

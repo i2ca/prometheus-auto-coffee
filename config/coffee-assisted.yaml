@@ -1,0 +1,14 @@
+# The operator handles the switch. The robot still waits for the boil.
+real_robot: false
+execute: true
+human-kettle: true
+tasks:
+  pick_up_mug: true
+  place_mug_under_filter: true
+  turn_on_kettle: false
+  wait_for_boil: true
+  pick_up_kettle: true
+  pour_water: true
+  return_kettle: true
+  pick_up_coffee: true
+  serve_coffee: true

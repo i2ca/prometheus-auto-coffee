@@ -1,101 +1,62 @@
-# ./prometheus reads this file by default. Use --config FILE to select another profile.
-# Try ./prometheus pickup --show-config to inspect settings without starting a session.
-# --config paths are relative to your current directory. Other paths start at the repo root.
-# An alternate file replaces this one. Missing keys use the built-in defaults below.
-# CLI options override the profile. Use --flag to enable a switch or --no-flag to disable it.
-# A null value leaves the option unset. Keep private profiles under config/local/.
+# Prometheus coffee workflow. Select another file with --config FILE.
+# CLI flags override YAML. Use --show-config to inspect settings without opening devices.
+# A named file is independent of this file. Use true/false and null for unset options.
+# Profile paths are relative to the caller. Other paths start at the repository root.
 
-# Default command when none is given. A command on the CLI overrides this selection.
-# Choose watch, pickup, local, gpt, head, stages, locate, configure, dex3, verify,
-# real, dashboard-demo, dashboard-gpt, pickup-check or coffee.
-command: watch
+real_robot: false      # --real_robot true selects Prometheus for the whole run. Default is MuJoCo.
+execute: false         # Enable supervised controls where implemented. Preview by default.
+policy: astra          # astra asks GPT-6.3 about each simulated task. local runs offline.
+video: false           # Record the head camera as head.mp4 in this run's directory.
+open-browser: true     # Open the web console. --headless runs an enabled simulation in the terminal.
+port: 0                # Local console TCP port. Zero selects a free port.
+robot-host: null       # Physical Jetson IPv4 address. Default 192.168.123.164.
+calibration: null      # Camera JSON override for physical observation and planning only.
+bench: null            # Measured bench JSON override for physical observation and planning only.
+enable-poses: false    # Physical pose preparation and planning only. Mutually exclusive with execute.
+list-stages: false     # Print all nine tasks, selections and device capabilities, then exit.
+start-at: null         # First eligible task number (1–9) or name. No preceding motion is replayed.
+resume: null           # Previous task's checkpoint JSON. Physical references never drive motors.
+human-kettle: false    # Simulate external switch assistance when turn_on_kettle is disabled.
+serve-xy: null         # Mug pickup position in meters [X, Y]. Simulation default [0.315, -0.335].
 
-# Shared Astra controller for one right-handed mug pickup.
-# Physical access requires --real or an explicit --config FILE with real set to true.
-# Changing devices on the CLI clears inherited motion permissions and device-specific settings.
+# Order is fixed by the state machine. A disabled task never supplies its result.
+# With a partial tasks section, omitted tasks are disabled. Without a tasks section all run.
+tasks:
+  pick_up_mug: true             # 1. Grasp the empty mug and finish with it raised.
+  place_mug_under_filter: true  # 2. Place the held mug under the filter, release and withdraw.
+  turn_on_kettle: true          # 3. Switch on the seated kettle and verify heating started.
+  wait_for_boil: true           # 4. Wait for boiling and automatic shutoff.
+  pick_up_kettle: true          # 5. Grasp the handle and lift the hot kettle upright.
+  pour_water: true              # 6. Pour over the grounds and straighten to stop the flow.
+  return_kettle: true           # 7. Reseat on the original base, release and let coffee drain.
+  pick_up_coffee: true          # 8. Slide the filled mug clear of the stand and lift it.
+  serve_coffee: true            # 9. Set down at the serving position, release and clear the hand.
+
+# Simulation fixture only. These settings are never passed to physical I/O.
+scene:
+  cup: null           # Initial mug [X, Y] in meters. Default [0.330, -0.190].
+  filter-xy: null     # Initial filter stand [X, Y] in meters. Default [0.340, -0.014].
+  kettle: null        # Original base [X, Y] in meters. Default [0.335, 0.150].
+
+# Additional options for the supervised RGB-D pickup controller.
 pickup:
-  real: false          # --sim uses MuJoCo. --real connects to the physical Prometheus.
-  execute: false       # Enable supervised motion controls. Planning alone sends no motor commands.
-  guide: false         # With execute, ask Astra for approval during approach before finger closure.
-  review: false        # With execute, send four images and telemetry to Astra after the stop.
-  video: false         # Save the head camera feed as head.mp4 in the run folder.
-  level-table: false   # With execute, use depth and IMU alignment. Enter an independent height in mm.
-  cup: null            # Simulated mug [X, Y] in meters from the pelvis, default [0.330, -0.190].
-  port: 0              # Local web console TCP port. Zero selects a free port.
-  open-browser: true   # Open the console automatically. --headless prints the URL for manual access.
-  robot-host: null     # Physical Jetson IPv4 address, default 192.168.123.164. Leave unset in simulation.
-  calibration: null    # Camera calibration JSON override for read-only physical planning.
-  bench: null          # Measured bench JSON override for read-only physical planning.
-  enable-poses: false  # Allow physical initial/rest presets with pickup planning only. Requires real and excludes execute.
-  through: null        # Stop after stage 1, the only supported pickup stage. Excludes stages.
-  stages: null         # Select stage 1 explicitly. Excludes through.
-  list-stages: false   # Print the selected device and motion mode, then exit before connecting.
+  guide: false        # Ask Astra to authorize closure during the open-hand approach.
+  review: false       # After the stop, send the four pickup views and telemetry to Astra.
+  level-table: false  # Check aligned depth and IMU against an independent height in mm.
 
-# Five-stage MuJoCo scene for local, gpt and head. The stages command previews this plan.
-# XY coordinates use meters, with positive X forward and positive Y to the robot's left.
-simulation:
-  window: true         # Show the 3D window. Use --headless to run without it.
-  video: false         # Render videos from the recorded episode after the run.
-  through: null        # Run stages 1 through N (1–5). Excludes stages.
-  stages: null         # Ordered robot stages, all five by default. Use [1, 2, 4, 5] for human-assisted heating.
-  list-stages: false   # Print the plan and exit without simulation or model calls.
-  wait-for-human: false # Pause for Enter before human heating when stage 4 is included without stage 3.
-  cup: null            # Initial mug [X, Y], default [0.330, -0.190].
-  filter-xy: null      # Initial dripper [X, Y], default [0.340, -0.014].
-  kettle: null         # Initial kettle and base [X, Y], default [0.335, 0.150].
-
-# --real opens the physical console. --dashboard-demo uses a recording.
-# --dashboard-gpt uses simulated images. These modes also work after head or gpt.
-dashboard:
-  port: 8091           # Local web console TCP port. Zero selects a free port.
-  open-browser: false  # Launch a browser automatically or use --headless for the URL only.
-  video: false         # Save the head camera feed in the session folder.
-  robot-host: null     # Physical Jetson IPv4 address, default 192.168.123.164.
-  calibration: null    # Override the sensor-specific calibration JSON for physical observation.
-  bench: null          # Override the measured bench JSON for physical observation.
-  through: null        # Stop after stage 1. Excludes stages and initial-pose.
-  stages: null         # Select stage 1 explicitly. Excludes through and initial-pose.
-  list-stages: false   # Preview the session and exit without connecting.
-  initial-pose: false  # Open a dedicated physical initial/rest pose session. Requires real and execute.
-  execute: false       # Enable operator-confirmed motion in the dedicated physical pose session.
-
-# coffee and pickup-check read physical streams. The coffee task buttons run in MuJoCo.
-monitor:
-  port: 0              # Local web console TCP port. Zero selects a free port.
-  open-browser: true   # Open the console automatically or use --headless for the URL only.
-  video: false         # Record the physical head camera feed to the run folder.
-  robot-host: null     # Jetson IPv4 address, default 192.168.123.164.
-  calibration: null    # Override the sensor-specific camera calibration JSON.
-  bench: null          # Override the measured bench JSON used for planning.
-  list-stages: false   # Preview the session and exit without connecting.
-
-# Ask Astra to locate landmarks in a simulated head view or a supplied photograph.
+# Optional tools require explicit subcommands. They never select the coffee sequence.
 locate:
-  image: null          # Path to a photo for pixel coordinates only. Leave all scene positions unset with a photo.
-  only: null           # Limit detection to mug, grounds, switch, lid, jar or handle_top (photo only).
-  cup: null            # Simulated mug [X, Y] in meters, default [0.330, -0.190].
-  filter-xy: null      # Simulated dripper [X, Y] in meters, default [0.340, -0.014].
-  kettle: null         # Simulated kettle and base [X, Y] in meters, default [0.335, 0.150].
-
-# Offline playback of the reference videos.
+  image: null         # Input photo for pixel coordinates. Omit to use simulated head vision.
+  only: null          # mug, grounds, switch, lid, jar or handle_top (photo only).
 watch:
-  stage: 0             # Start with the full sequence (0) or one stage (1–5).
-  verify: false        # Decode all six clips without opening a window.
-
-# Prepare private station files in config/local/. Only read-d435i connects to a camera.
-configure:
-  bench: null          # Import a measured bench JSON file. A missing bench gets a blank template.
-  zed: null            # Import a ZED servo_camera.json calibration file.
-  robot-host: '192.168.123.164'  # Jetson IPv4 address for reading camera intrinsics.
-  read-d435i: false    # Read live D435i intrinsics. Replacing existing intrinsics clears the mount transform.
-  d435i-urdf: null     # URDF path for a nominal mount using saved or newly read intrinsics, for preview only.
-  replace: false       # Permit overwriting the selected private files. Existing files are preserved by default.
-
-# Read pressure from the physical right Dex3 hand without sending motion commands.
-dex3:
-  robot-host: '192.168.123.164'  # Jetson IPv4 address for the hand pressure stream.
-  guided: false        # Collect three unloaded/contact pairs using a supervised fixture. Otherwise record unloaded noise.
-
-# Check a complete five-stage episode, including its logs and videos.
+  stage: 0            # Archived demo clip 0 (full) or 1–5. Independent of the task numbers above.
+  verify: false       # Decode the archived videos without opening a window.
 verify:
-  folder: demo         # Episode directory. A folder given after ./prometheus verify overrides this path.
+  folder: demo        # Archived episode to verify. A CLI folder overrides it.
+configure:
+  zed: null           # Import a private ZED calibration file.
+  read-d435i: false   # Read live D435i intrinsics. Requires physical I/O.
+  d435i-urdf: null    # Nominal head mount for read-only planning.
+  replace: false      # Allow overwriting selected private station files.
+dex3:
+  guided: false       # Collect unloaded/contact pairs with a supervised fixture.

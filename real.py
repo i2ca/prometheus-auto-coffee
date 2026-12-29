@@ -163,6 +163,7 @@ class Station:
         self.expires = self.lease_until = 0.0
         self.attempt = 0
         self.finished = False
+        self.pickup_reference = None
         self.info = dict(
             mode="gpt" if args.dashboard_gpt else "demo" if args.dashboard_demo else "pose" if self.pose_only else
                  "pose_plan" if args.enable_poses else
@@ -750,7 +751,7 @@ class Station:
         self.expires = time.monotonic() + PLAN_TTL
         self.event(
             "ready",
-            "Verify the empty mug and clear workspace. Lift 55 mm, then lower in place.",
+            "Check the empty mug and clear workspace. Request a 55 mm lift. The stop may reduce grip.",
             challenge=secrets.token_urlsafe(24),
         )
 
@@ -873,20 +874,29 @@ class Station:
                               samples=self.plan.height_samples))
                 except OSError as exc:
                     print(f"Could not save hand heights: {exc}", flush=True)
+        if not self.cancelled.is_set() and self.robot.backend == "real":
+            from task_hardware import save_pickup_reference
+            from task_machine import Blocked
+
+            try:
+                self.pickup_reference = save_pickup_reference(self.robot, self.directory)
+                print(f"Measured pose for external verification: {self.pickup_reference}", flush=True)
+            except (Blocked, OSError, RuntimeError) as exc:
+                print(f"No usable pickup reference: {exc}", flush=True)
         if self.review and not self.cancelled.is_set():
             # The station has latched the stop. The model now sees evidence,
             # never an opportunity to command another movement.
             self.event("reviewing", "Stop confirmed. Astra is reviewing the recorded pickup…")
             try:
-                frame = self.camera.latest()
-                self.review.sample("lowered", frame, self.bridge.telemetry(), self.info.get("contact_kpa"))
+                frame = self.review.final_frame(self.camera, self.cancelled)
+                self.review.sample("final", frame, self.bridge.telemetry(), self.info.get("contact_kpa"))
                 result = self.review.assess(self.cancelled)
             except Exception as exc:
                 self.event("finished", f"Stop confirmed. Review unavailable. {exc}", progress=1)
                 return
             self.update(astra_review=result)
         self.event(
-            "finished", "Trial ended. Stop confirmed. Check the mug visually.", progress=1
+            "finished", "Lift command ended. Stop confirmed. Verify the mug is still held before proceeding.", progress=1
         )
 
     def simulate(self, stage, *, gpt=False):
@@ -1105,8 +1115,8 @@ def record_head(camera, directory, stop):
             writer.release()
 
 
-def main():
-    args = parse()
+def run_station(args, *, handoff=False):
+    """End a supervised handoff only after a latched stop. No automatic rearm."""
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     print(
         "MuJoCo · GPT-6.3 · No physical robot" if args.dashboard_gpt else
@@ -1148,9 +1158,13 @@ def main():
         try:
             while True:
                 station.process()
+                if handoff and station.finished:
+                    if station.info["phase"] == "finished" and not station.cancelled.is_set():
+                        return station.pickup_reference
+                    return None
         except KeyboardInterrupt:
             station.cancelled.set()
 
 
 if __name__ == "__main__":
-    main()
+    run_station(parse())

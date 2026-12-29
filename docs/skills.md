@@ -1,15 +1,17 @@
-# Running and extending the coffee skills
+# Five-stage simulation archive
 
 [Project overview](../README.md) · [Initial request](initial-prompt.md) · [Source revisions](sources.md)
+
+Use the [nine-task workflow](workflow.md) for current runs, YAML selection and checkpoints. This page reproduces the original five-stage recordings. In this archive, stage 3 includes heating through cutoff, stage 4 lifts the kettle and stage 5 pours and straightens it.
 
 ## Running experiments
 
 The following commands run from the repository root after installation. Use a new output directory for each run. No network connection is needed for these examples.
 
 ```bash
-.venv/bin/python run.py runs/nominal --mode local --video
+.venv/bin/python run.py runs/nominal --mode local --through 5 --video
 .venv/bin/python verify.py runs/nominal
-.venv/bin/python run.py runs/shifted-test --mode local \
+.venv/bin/python run.py runs/shifted-test --mode local --through 5 \
     --cup .325 -.181 --filter-xy .337 -.018 --kettle .331 .152
 .venv/bin/python record.py runs/shifted-test
 .venv/bin/python verify.py runs/shifted-test
@@ -27,7 +29,14 @@ The table is 0.785 m above the floor. In the simulation frame, +X points forward
 
 ## Stage selection
 
-Use `./prometheus --list-stages` to see stage IDs. Add `--list-stages` to a simulation command to preview the chosen plan without creating a run or calling GPT. The `local`, `gpt` and `head` commands accept `--stages 1,2,4,5` or `--stages 1 2 4 5`. Choose either `--stages` or `--through`. Stage IDs must be unique and ascending. In the initial scene, placement requires pickup, lifting the kettle requires a seated mug, and pouring requires a lifted kettle. A run can stop early.
+Use `./prometheus --list-stages --through 5` to see the archive IDs. For `local`, `gpt` or `head`, specify `--through N` or `--stages 1,2,4,5` without `--config` to select the archive runner. Space-separated IDs also work. Add `--list-stages` to preview the plan without creating a run or calling GPT.
+
+```bash
+./prometheus local --through 5 --video
+./prometheus gpt --stages 1,2,4,5 --list-stages
+```
+
+Stage IDs must be unique and ascending. In the initial scene, placement requires pickup, lifting the kettle requires a seated mug, and pouring requires a lifted kettle. A run can stop early.
 
 If stage 4 is requested without stage 3, a simulated human starts heating after stage 2. By default this is automatic. Add `--wait-for-human` to pause the simulation clock until Enter in the terminal. Ctrl+C or a closed input stream stops the run. Both modes leave the robot arms at rest through heating and require automatic cutoff. The simulator models a human start signal, with no physical button contact by the robot and no animated human. No switch coordinates or switch command are requested. A complete assisted run uses four localization calls in `head` or seven action selections in `gpt`.
 
@@ -100,4 +109,4 @@ The [checksums](../demo/SHA256SUMS) cover the reference artifacts. To verify the
 - **Perception.** The original GPT policy uses an overhead RGB camera in addition to the head and external views. The [head-camera experiment](head-vision.md) tests localization with one view. Measure calibration drift, occlusion and errors in the estimated object centers. Test whether the onboard cameras alone can support the same decisions.
 - **Contact and load.** The simulation sets the finger friction coefficient to 2 and uses torsional and rolling resistance. Peak numerical contact overlap was 0.82 mm. Four right-hand finger motors reached their simulated torque limits in the recorded samples. No left-hand finger motor reached its limit in those samples. Review actuator duty, grip force, grasp stability and camera-mount clearances with the hardware team. The simulated trajectories are specific to this model and workstation.
 - **Thermal and liquid assumptions.** The heater clock runs at 100× while energized. The kettle has a constant mechanical mass of 1 kg. The [liquid model](../kettle_liquid.py) starts with 700 mL and 10 g of grounds, caps the flow at 24 mL/s and uses a drainage coefficient of 1.6. It approximates a ballistic stream, retention and drainage. It omits sloshing, changing payload inertia and extraction chemistry.
-- **Scope.** The simulated pelvis is fixed. The run ends with the kettle upright in the hand. Walking, balance, jar opening, dosing, replacing the kettle and failure recovery require separate work. The experimental [physical G1 adapter](real-robot.md) reuses `pick_cup` for stage 1 only.
+- **Scope.** The simulated pelvis is fixed. The archive ends with the kettle upright in the hand. The [nine-task simulation](workflow.md) also returns the kettle, lifts the filled mug and serves it. Walking, balance, jar opening, dosing and failure recovery require separate work. On the [physical G1](real-robot.md), only the empty-mug pickup has a motor controller.

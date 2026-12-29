@@ -1,0 +1,6 @@
+# Reproducible nine-task offline MuJoCo run with checkpoints and a head video.
+real_robot: false
+execute: true
+open-browser: false
+video: true
+policy: local

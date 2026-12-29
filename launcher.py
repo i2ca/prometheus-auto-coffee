@@ -1,6 +1,7 @@
-"""Resolve one profile and dispatch to an existing Prometheus entry point."""
+"""Select one device for all tasks. Offline tools remain explicit subcommands."""
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
@@ -9,113 +10,235 @@ from time import time_ns
 try:
     import yaml
 except ModuleNotFoundError:
-    raise SystemExit(
-        "Missing PyYAML. Run uv pip install --python .venv/bin/python -r requirements.txt"
-    ) from None
+    raise SystemExit("Missing PyYAML. Install requirements.txt in .venv.") from None
 
-from cli_config import COMMANDS, DEFAULT_FILE, SCENE, load, resolve
+from cli_config import DEFAULT_FILE, SCENE, load, resolve
+from task_machine import KEYS, TASKS, Blocked, plan
 
 ROOT = Path(__file__).resolve().parent
-CONSOLES = ("--real", "--dashboard-demo", "--dashboard-gpt")
+COMMANDS = (
+    "coffee",
+    "local",
+    "head",
+    "gpt",
+    "stages",
+    "pickup",
+    "pickup-check",
+    "watch",
+    "verify",
+    "locate",
+    "configure",
+    "dex3",
+)
 
 
-def select_command(default, argv):
-    """Accept the original console shortcuts as well as a command in YAML."""
-    command = default
-    if argv and not argv[0].startswith("-"):
-        command = argv.pop(0)
-    elif command == "watch" and argv and argv[0] == "--list-stages":
-        command = "stages"
-    elif argv and argv[0] in CONSOLES and (command != "pickup" or argv[0] != "--real"):
-        command = argv.pop(0)[2:]
-    if command in ("head", "gpt"):
-        modes = [flag for flag in CONSOLES if flag in argv]
-        if len(modes) > 1:
-            raise ValueError("select only one console mode")
-        if modes:
-            argv.remove(modes[0])
-            command = modes[0][2:]
-    if command not in COMMANDS:
-        raise ValueError(f"unknown command {command!r}. Run ./prometheus --help")
-    return command
-
-
-def invocation(command, options):
-    """Produce an argument vector. A YAML value can never add a command or a switch."""
-    opts = options.copy()
-    section = COMMANDS[command]
-    if command == "verify":
-        return ["verify.py", "--", opts["folder"]]
-    if command == "watch":
-        args = ["player.py", "demo/videos"]
-    elif command == "stages":
-        args = ["stages.py"]
-    elif command == "locate":
-        args = ["inspect_head.py", f"runs/locate-{time_ns()}"]
-    elif command == "dex3":
-        args = ["dex3_pressure.py"]
-    elif command == "configure":
-        args = ["setup_station.py"]
-    elif section == "simulation":
-        args = ["run.py", f"runs/{command}-{time_ns()}", "--mode", command]
-    else:
-        if command == "pickup":
-            args = ["real.py", "--pickup", "--real" if opts.pop("real") else "--sim"]
-        elif section == "monitor":
-            args = [
-                "real.py",
-                "--real",
-                "--coffee-console" if command == "coffee" else "--stages=1",
-            ]
-        else:
-            args = ["real.py", "--" + command]
-        args.append("--open-browser" if opts.pop("open-browser") else "--headless")
-    for key, value in opts.items():
+def flags(settings):
+    """One argument per scalar, even when a string begins with a dash."""
+    args = []
+    for key, value in settings.items():
         if value is None or value is False:
             continue
         if value is True:
             args.append("--" + key)
         elif key in SCENE:
             args.extend(["--" + key, *map(str, value)])
-        elif key == "stages":
-            args.append("--stages=" + ",".join(map(str, value)))
         else:
             args.append(f"--{key}={value}")
     return args
+
+
+def station_args(opts, *, pickup=False):
+    args = [
+        "--real" if opts["real_robot"] else "--sim",
+        "--open-browser" if opts["open-browser"] else "--headless",
+    ]
+    args.extend(flags({k: opts[k] for k in ("port", "video", "list-stages")}))
+    if opts["real_robot"]:
+        args.extend(flags({k: opts[k] for k in ("robot-host", "calibration", "bench")}))
+    elif pickup:
+        args.extend(flags({"cup": opts["scene"]["cup"]}))
+    if pickup:
+        args.append("--pickup")
+        args.extend(flags({k: opts[k] for k in ("enable-poses", "execute")}))
+        if opts["execute"]:
+            args.extend(flags(opts["pickup"]))
+    return args
+
+
+def script(name, args):
+    os.execv(sys.executable, [sys.executable, name, *args])
+
+
+def tool(command, opts):
+    real = opts["real_robot"]
+    if command in ("watch", "verify") and real:
+        raise ValueError(f"{command} is an offline archive tool")
+    if command == "watch":
+        script("player.py", ["demo/videos", *flags(opts["watch"])])
+    elif command == "verify":
+        script("verify.py", ["--", opts["verify"]["folder"]])
+    elif command == "configure":
+        if opts["configure"]["read-d435i"] and not real:
+            raise ValueError("Reading a live camera requires --real_robot true")
+        script(
+            "setup_station.py",
+            flags(opts["configure"] | {"bench": opts["bench"], "robot-host": opts["robot-host"]}),
+        )
+    elif command == "dex3":
+        if not real:
+            raise ValueError("Reading physical hand pressure requires --real_robot true")
+        script("dex3_pressure.py", flags(opts["dex3"] | {"robot-host": opts["robot-host"]}))
+    elif command == "locate":
+        if real:
+            if any(opts["locate"].values()):
+                raise ValueError("Use the live console's Locate mug control for physical I/O")
+            script("real.py", station_args(opts))
+        script(
+            "inspect_head.py", [f"runs/locate-{time_ns()}", *flags(opts["locate"] | opts["scene"])]
+        )
+    elif command in ("pickup", "pickup-check"):
+        if opts["resume"] or opts["start-at"] not in (None, KEYS[0]):
+            raise ValueError("Use the coffee workflow for task resumption")
+        script("real.py", station_args(opts, pickup=True))
+
+
+def legacy(argv):
+    """Explicit compatibility paths for the archived five-stage clips and demos."""
+    command = argv[0] if argv else ""
+    if any(arg.split("=")[0] in ("--real_robot", "--real-robot") for arg in argv):
+        return
+    args = argv[1:] if command in ("head", "gpt") else argv
+    if any(flag in args for flag in ("--dashboard-demo", "--dashboard-gpt")):
+        if "--real" in args:
+            raise ValueError("Select only one device")
+        script("real.py", args)
+    if not any(a.split("=")[0] in ("--through", "--stages") for a in argv):
+        return
+    if command in ("head", "gpt", "--real") and "--real" in args:
+        script("real.py", args)
+    if command in ("--list-stages", "stages"):
+        script("stages.py", ["--list-stages", *argv[1:]])
+    if command in ("local", "head", "gpt"):
+        args = [a for a in argv[1:] if a != "--headless"]
+        if any(a.startswith("--mode") for a in args):
+            raise ValueError("Choose the mode with the command name")
+        if "--headless" not in argv:
+            args.append("--window")
+        script("run.py", [f"runs/{command}-{time_ns()}", "--mode", command, *args])
+
+
+def selection(opts):
+    after = None
+    if opts["resume"]:
+        data = json.loads(Path(opts["resume"]).expanduser().read_text())
+        expected = (
+            "prometheus-observation/1" if opts["real_robot"] else "prometheus-mujoco-coffee/1"
+        )
+        if (
+            not isinstance(data, dict)
+            or data.get("format") != expected
+            or data.get("task") not in KEYS
+        ):
+            raise ValueError("Checkpoint does not match the selected robot or task format")
+        after = data["task"]
+    return plan(opts["tasks"], opts["start-at"], after)
+
+
+def show(opts, selected):
+    real = opts["real_robot"]
+    print("Physical Prometheus" if real else "MuJoCo · simulation")
+    for t in TASKS:
+        status = "enabled" if t in selected else "skipped"
+        if t in selected and real:
+            status = (
+                ("supervised" if opts["execute"] else "read only")
+                if t.number == 1
+                else "external observation"
+            )
+        print(f"{t.number}  {t.id:24} {status:21} {t.title}")
+    if selected:
+        print("Required start:", selected[0].requirement)
+    else:
+        print("No tasks selected.")
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="./prometheus", add_help=False, allow_abbrev=False)
     parser.add_argument("--config", action="append", type=Path)
     parser.add_argument("--show-config", action="store_true")
-    global_args, rest = parser.parse_known_args(argv)
-    if global_args.config and len(global_args.config) > 1:
+    args, rest = parser.parse_known_args(argv)
+    if args.config and len(args.config) > 1:
         parser.error("choose a single --config FILE")
-    path = global_args.config[0].expanduser() if global_args.config else DEFAULT_FILE
-    try:
-        default, data = load(path)
-        command = select_command(default, rest)
-        opts = resolve(command, data, rest)
-    except (ValueError, OverflowError) as exc:
-        parser.error(str(exc))
-    if global_args.show_config:
-        print(
-            yaml.safe_dump({"command": command, COMMANDS[command]: opts}, sort_keys=False), end=""
-        )
-        return
-    # Preserve pickup's hardware opt-in even if the shared file changes on git pull.
-    # A deliberately selected station profile can specify the device itself.
-    if (
-        command == "pickup"
-        and opts["real"]
-        and not opts["list-stages"]
-        and not global_args.config
-        and "--real" not in rest
-    ):
-        parser.error("physical pickup requires --real or an explicitly selected --config FILE")
+    path = args.config[0].expanduser().absolute() if args.config else DEFAULT_FILE
     os.chdir(ROOT)
-    os.execv(sys.executable, [sys.executable, *invocation(command, opts)])
+    try:
+        if not args.config and not args.show_config:
+            legacy(rest)
+        command = rest.pop(0) if rest and not rest[0].startswith("-") else "coffee"
+        if command not in COMMANDS:
+            raise ValueError(f"Unknown command {command!r}. Run ./prometheus --help")
+        opts = resolve(command, load(path), rest)
+        if args.show_config:
+            print(yaml.safe_dump(opts, sort_keys=False), end="")
+            return 0
+        explicit = any(a.split("=")[0] in ("--real_robot", "--real-robot", "--real") for a in rest)
+        if opts["real_robot"] and not explicit and not opts["list-stages"]:
+            raise ValueError("Physical access requires --real_robot true on the command line")
+        if command not in ("coffee", "local", "head", "gpt", "stages"):
+            if opts["list-stages"] and command not in ("pickup", "pickup-check"):
+                show(opts, selection(opts))
+                return 0
+            tool(command, opts)
+            return 0
+        selected = selection(opts)
+        if opts["enable-poses"] and (opts["resume"] or TASKS[0] not in selected):
+            raise ValueError(
+                "Pose preparation requires task 1 without a checkpoint. "
+                "Use pickup --enable-poses separately before a later task."
+            )
+        show(opts, selected)
+        if opts["enable-poses"]:
+            print("Pose preparation only. Restart without --enable-poses for the workflow.")
+        if opts["list-stages"] or not selected:
+            return 0
+        if opts["real_robot"] and (
+            opts["enable-poses"] or selected == TASKS[:1] and not opts["resume"]
+        ):
+            script("real.py", station_args(opts, pickup=True))
+        if not opts["real_robot"] and not opts["execute"] and not opts["open-browser"]:
+            print("Preview only. Use --execute to run the simulation.")
+            return 0
+        if opts["real_robot"] and opts["execute"] and selected[0] == TASKS[0]:
+            # The existing supervised controller owns the motion lease through
+            # task 1. Close that station before opening any observation session.
+            import real
+
+            print(
+                "Only pickup has a motor driver. Subsequent tasks require external observation.",
+                flush=True,
+            )
+            reference = real.run_station(real.parse(station_args(opts, pickup=True)), handoff=True)
+            if reference is None:
+                raise Blocked("No confirmed pickup reference. Sequence stopped.")
+            # A gap requires an independent observation of its missing result.
+            # The measured end of task 1 can only be used as a reference for task 2.
+            opts = opts | {
+                "resume": str(reference) if selected[1].number == 2 else None,
+                "start-at": selected[1].id,
+                "execute": False,
+            }
+        if opts["real_robot"]:
+            print(
+                "Read-only Prometheus station. Record observed tasks with local confirmation. "
+                "No actuator commands for tasks 2–9.",
+                flush=True,
+            )
+        from workflow import run
+
+        return run(opts)
+    except (Blocked, ValueError, OverflowError, OSError, RuntimeError) as exc:
+        parser.error(str(exc))
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

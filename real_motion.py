@@ -293,10 +293,8 @@ class MugPlan:
                     raise ValueError("Unsupported pickup skill")
         if [s.kind for s in self.segments[first_pickup:]] != ["reach", "reach", "reach", "close", "lift", "hold"]:
             raise ValueError("Unexpected mug skill sequence")
-        lift = self.segments[-2]
-        self.segments.append(
-            Segment("Lower at the original spot", lift.samples[::-1], lift.duration, "lower")
-        )
+        # The last bounded hold keeps the raised arm and closed fingers at
+        # their lift targets. Moving the mug elsewhere is a separate task.
         self.duration = sum(s.duration for s in self.segments)
         if self.duration > 45:
             raise ValueError("Arm path exceeds the trial duration budget")
@@ -454,8 +452,9 @@ class MotionTrace:
 def run_trial(plan, bridge, guard, report, *, capture=None, trace=None, guide=None):
     """Called on the bridge owner's thread. The caller latches stop in a finally block.
 
-    No autonomous retries. A normal finish lowers the empty mug to its original
-    location before the bridge hold. A fault or expired heartbeat stops the trial.
+    A normal finish ends at the raised grasp after a finite hold. The stop
+    latch can reduce physical grip, so verify actual support independently.
+    A fault or expired heartbeat stops the trial. No automatic retries.
     """
     if plan.shadow:
         raise RuntimeError("A Shadow plan cannot be executed.")
@@ -478,7 +477,6 @@ def run_trial(plan, bridge, guard, report, *, capture=None, trace=None, guide=No
     contact_since = None
     contact_count = 0
     last_hand = None
-    confirmation = None
     for segment in plan.segments:
         first_sample = True
         sampled = False
@@ -523,7 +521,7 @@ def run_trial(plan, bridge, guard, report, *, capture=None, trace=None, guide=No
                         contact_since = contact_since or now
                         contact_count += 1
                         last_hand = current.hand_time
-                if segment.kind in ("lift", "hold", "lower") and not contact:
+                if segment.kind in ("lift", "hold") and not contact:
                     raise RuntimeError("Opposing finger contact lost")
             plan.check_geometry(current.q, 0.007)
             # Ask on the first approach, without waiting. The first closing
@@ -569,12 +567,6 @@ def run_trial(plan, bridge, guard, report, *, capture=None, trace=None, guide=No
                             raise RuntimeError(
                                 "No sustained thumb and finger contact. Lift cancelled."
                             )
-                        confirmation = current.q[RIGHT].copy()
-                    if (
-                        segment.kind == "lower"
-                        and np.max(np.abs(current.q[RIGHT] - confirmation)) > 0.05
-                    ):
-                        raise RuntimeError("Arm did not return to the grasp pose")
                     # Respect the same control period across a segment boundary.
                     # The next segment starts at this exact same target.
                     if segment is not plan.segments[-1]:

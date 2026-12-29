@@ -1,8 +1,10 @@
-# GPT-6.3 localization from the head camera
+# GPT-6.3 head-camera localization in the five-stage archive
 
 [Setup](../README.md#run-from-a-fresh-clone) · [Head-mode recording](../demo/head/sequence.mp4) · [Episode report](../demo/head/report.json)
 
-The head camera sees a perspective image of the workbench. The model identifies the requested landmarks in this image. For simulation, a calibrated camera and known utensil geometry turn these pixels into XY positions in meters. The motion controller follows the existing skills in a fixed order. The examples on this page run without robot hardware. See the [physical G1 guide](real-robot.md) for `--real`, live images, ZED distortion and measured waist transforms.
+For current runs and checkpoints, see the [nine-task workflow](workflow.md). To reproduce the archived head-camera experiments, use `head` with `--through` or `--stages` and omit `--config`. The standalone `locate` command only inspects an image.
+
+The head camera sees a perspective image of the workbench. The model identifies the requested landmarks in this image. For simulation, a calibrated camera and known utensil geometry turn these pixels into XY positions in meters. The motion controller follows the existing skills in a fixed order. The examples on this page run without robot hardware. See the [physical G1 guide](real-robot.md) for `--real_robot true`, live images, ZED distortion and measured waist transforms.
 
 ![GPT pixels on one simulated head-camera image. The labels were drawn after inference.](../demo/head/nominal.png)
 
@@ -22,10 +24,10 @@ Run these from the repository root. Each command uses an authenticated Codex CLI
 ./prometheus head --video --stages 1,2,4,5
 
 # Run all five robot stages in a shifted layout. Use --headless to skip the window.
-./prometheus head --video --cup .325 -.181 --filter-xy .337 -.018 --kettle .331 .152
+./prometheus head --through 5 --video --cup .325 -.181 --filter-xy .337 -.018 --kettle .331 .152
 ```
 
-With assisted heating, the controller skips the switch observation and makes four calls. With all five robot stages in `head` mode the five model calls locate the mug, the dripper and raised mug together, the switch, the kettle lid, and the dripper again. The three hand-relative actions use the existing wrist trajectory. Each required landmark must pass validation before its skill starts. The videos use external cameras for playback only. The original `gpt` mode still uses the overhead detector to mark targets and asks GPT to choose commands.
+With assisted heating, the controller skips the switch observation and makes four calls. With all five robot stages in `head` mode the five model calls locate the mug, the dripper and raised mug together, the switch, the kettle lid, and the dripper again. The three hand-relative actions use the existing wrist trajectory. Each required landmark must pass validation before its skill starts. The videos use external cameras for playback only. The archived `gpt --through 5` mode uses the overhead detector to mark targets and asks GPT to choose commands.
 
 ## Inspect a photograph
 
