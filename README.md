@@ -10,6 +10,8 @@ Prometheus, I2CA’s Unitree G1 with Dex3 hands, makes pour-over coffee at a pre
 
 GPT-6.3 Astra receives a head image, proprioception, sensor feedback and the device's available operations. It can propose short batches of numerical wrist and finger commands, inspect the outcome and adjust the next batch. The [local controller](motion_control.py) validates and interprets `pose`, `shift`, `hand`, `pivot`, `hold` and `wait_until`. The adapter supplies the available subset. The physical station uses a constrained pickup plan.
 
+Edit the [Astra prompts](prompts/README.md) in `prompts/`. The nine tasks share [one motion planner prompt](prompts/plan_motion_primitives.txt). The supervised RGB-D station has its own [mug pickup prompt](prompts/plan_mug_pickup.txt).
+
 ```bash
 # Inspect capabilities without initializing a device or requesting inference.
 ./prometheus --list-primitives

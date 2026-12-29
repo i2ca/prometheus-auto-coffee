@@ -1,0 +1,8 @@
+{
+  "mug": "center of the open drinking mug's TOP rim, excluding handle and bottom",
+  "grounds": "center of the coffee dripper's upper circular ring around the filter opening, not the coffee surface or base",
+  "switch": "center of the actual electric kettle ON/OFF switch or lever. Inspect the top of the handle, body and base. Require a distinct visible control. Do not guess from the handle shape or use the lid release or indicator lamp. Report its mount and describe the visible actuator briefly. If unclear, mark invisible and mount unknown",
+  "handle_top": "top of the kettle handle where it joins the kettle. This is a separate landmark even if the switch cannot be seen",
+  "lid": "center of the flat TOP face of the electric kettle lid, excluding handle and spout",
+  "jar": "center of the coffee jar opening or its attached lid if closed. Ignore detached lids"
+}

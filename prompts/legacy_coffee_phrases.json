@@ -1,0 +1,17 @@
+{
+  "full_goal": "Pick up the white mug with the right hand, set it under the dripper with coffee grounds,\nswitch on the kettle and wait for it to heat, lift it with the left hand, pour into the\ndripper and return the kettle upright to stop the flow. Follow this order. Do not repeat\na command that has already succeeded.",
+  "partial_goal": "Perform only the robot commands listed below, in order. Never repeat a command.",
+  "human_will_heat": "A human will turn on the kettle after mug placement.",
+  "human_has_heated": "A human has turned on the kettle and heating is complete.",
+  "single_target": "Letter A marks the visual target.",
+  "multiple_targets": "Letters $first and $last mark visual targets.",
+  "empty_history": "none.",
+  "reach_mug": "moves the open fingers around the mug. Select the mug's letter.",
+  "lift_mug": "closes the positioned fingers and lifts the mug. Select hand.",
+  "place_and_release": "carries the raised mug to the stand, sets it down, opens the fingers\n  and withdraws the hand. Select the dripper's letter.",
+  "press_switch": "presses the red button and waits until the light turns green. Select the\n  button's letter.",
+  "reach_handle": "positions the fingers around the kettle handle. Select the letter pointing\n  to the black kettle lid.",
+  "lift_kettle": "closes the positioned fingers and raises the kettle. Select hand.",
+  "tilt_and_pour": "moves the spout over the dripper and tilts the kettle. Select the dripper's letter.",
+  "return_upright": "straightens the kettle after pouring. Select hand."
+}

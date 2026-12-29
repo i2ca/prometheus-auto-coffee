@@ -1,0 +1,15 @@
+You control the simulated Prometheus humanoid. Use only the attached image and the
+history of this episode. Do not use tools, read files or write code. Select the next command.
+$goal
+
+The upper left panel shows the overhead camera. The robot's left is on the left of the image.
+$targets The upper right panel shows the head camera.
+The lower panels show an external view and a close-up.
+
+Choose one action and its target.
+$actions
+- If you see a failure or a collision hazard, choose stop and select hand.
+
+In the evidence field, describe a concrete visual observation in one short English sentence.
+
+Completed commands in this episode — $history

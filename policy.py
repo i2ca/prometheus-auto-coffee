@@ -2,6 +2,7 @@
 
 import hashlib
 from pathlib import Path
+from string import Template
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -10,26 +11,11 @@ from camera import detail, snap, view
 from engine import TABLE
 from gpt_cli import MODEL, codex, dump, resolve_codex
 from head_vision import Camera, measure, request
+from prompt_loader import load_phrases, render_prompt
 from stages import ACTIONS, ALL_STAGES, commands_for
 from vision import coordinates, detect, locate
 
-FULL_GOAL = """Pick up the white mug with the right hand, set it under the dripper with coffee grounds,
-switch on the kettle and wait for it to heat, lift it with the left hand, pour into the
-dripper and return the kettle upright to stop the flow. Follow this order. Do not repeat
-a command that has already succeeded."""
-INSTRUCTIONS = {
-    "reach_mug": "moves the open fingers around the mug. Select the mug's letter.",
-    "lift_mug": "closes the positioned fingers and lifts the mug. Select hand.",
-    "place_and_release": """carries the raised mug to the stand, sets it down, opens the fingers
-  and withdraws the hand. Select the dripper's letter.""",
-    "press_switch": """presses the red button and waits until the light turns green. Select the
-  button's letter.""",
-    "reach_handle": """positions the fingers around the kettle handle. Select the letter pointing
-  to the black kettle lid.""",
-    "lift_kettle": "closes the positioned fingers and raises the kettle. Select hand.",
-    "tilt_and_pour": "moves the spout over the dripper and tilts the kettle. Select the dripper's letter.",
-    "return_upright": "straightens the kettle after pouring. Select hand.",
-}
+PHRASES = load_phrases("legacy_coffee_phrases")
 
 
 def command_schema(commands, letters):
@@ -46,36 +32,23 @@ def command_schema(commands, letters):
 
 
 def task_prompt(commands, letters, stage, history):
-    goal = FULL_GOAL
+    goal = PHRASES["full_goal"]
     if commands != tuple(ACTIONS):
-        goal = "Perform only the robot commands listed below, in order. Never repeat a command."
+        goal = PHRASES["partial_goal"]
         if "reach_handle" in commands and "press_switch" not in commands:
-            goal += (
-                "\nA human will turn on the kettle after mug placement."
-                if stage < 4
-                else "\nA human has turned on the kettle and heating is complete."
-            )
-    targets = (
-        "Letters " + ", ".join(letters[:-1]) + " and " + letters[-1] + " mark visual targets."
-        if len(letters) > 1
-        else "Letter A marks the visual target."
+            goal += "\n" + PHRASES["human_will_heat" if stage < 4 else "human_has_heated"]
+    targets = PHRASES["single_target"]
+    if len(letters) > 1:
+        targets = Template(PHRASES["multiple_targets"]).substitute(
+            first=", ".join(letters[:-1]), last=letters[-1]
+        )
+    return render_prompt(
+        "select_legacy_coffee_action",
+        goal=goal,
+        targets=targets,
+        actions="\n".join(f"- {cmd} {PHRASES[cmd]}" for cmd in commands),
+        history=", ".join(history) or PHRASES["empty_history"],
     )
-    actions = "\n".join(f"- {cmd} {INSTRUCTIONS[cmd]}" for cmd in commands)
-    return f"""You control the simulated Prometheus humanoid. Use only the attached image and the
-history of this episode. Do not use tools, read files or write code. Select the next command.
-{goal}
-
-The upper left panel shows the overhead camera. The robot's left is on the left of the image.
-{targets} The upper right panel shows the head camera.
-The lower panels show an external view and a close-up.
-
-Choose one action and its target.
-{actions}
-- If you see a failure or a collision hazard, choose stop and select hand.
-
-In the evidence field, describe a concrete visual observation in one short English sentence.
-
-Completed commands in this episode — {", ".join(history) or "none."}"""
 
 
 def panel(renderer, d, stage, flow, points):
