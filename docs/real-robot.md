@@ -1,6 +1,6 @@
 # Physical Prometheus · Stage 1
 
-**Physical controls are opt-in.** See [Initial pose on Prometheus](#initial-pose-on-prometheus) before using either preset. Both presets command both arms, hands and the waist. Use `./prometheus pickup --real --enable-poses` for presets and planning, or `./prometheus pickup --real --execute` for presets and [one supervised pickup](#one-supervised-trial). Run `./prometheus pickup --real` for read-only access. **Omitting `--real` now selects MuJoCo.** See [the shared pickup guide](shared-pickup.md) for the simulation workflow.
+**Physical controls are opt-in.** See [Initial pose on Prometheus](#initial-pose-on-prometheus) before using either preset. Both presets command both arms, hands and the waist. Use `./prometheus pickup --real --enable-poses` for presets and planning, or `./prometheus pickup --real --execute` for presets and [one supervised pickup](#one-supervised-trial). Run `./prometheus pickup --real` for read-only access. **The shipped profile defaults to MuJoCo.** A [named profile](../README.md#configure-a-run) can select physical I/O. Check `--show-config` before opening it. See [the shared pickup guide](shared-pickup.md) for the simulation workflow.
 
 [Setup](../README.md#run-from-a-fresh-clone) · [Head-camera vision](head-vision.md) · [Bench template](bench.example.json) · [Source files](#adding-feedback)
 

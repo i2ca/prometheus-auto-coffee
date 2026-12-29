@@ -6,7 +6,7 @@ Work in `~/humanoid/prometheus-auto-coffee`. Speak Brazilian Portuguese with Alb
 
 Develop **one controller** for the simulated and physical Prometheus. The [shared pickup guide](docs/shared-pickup.md) explains how the operator, Astra and the local servo cooperate. Start with the empty mug. The [DGX changes](https://github.com/i2ca/prometheus-auto-coffee/commit/95195e0) introduced D435i depth, pose presets and checks for the physical right-hand trial. The shared controller now uses these observations through either device adapter.
 
-- Use `./prometheus pickup --sim` on the development machine. **Bare pickup now selects simulation.** Even on the DGX, physical I/O requires `--real` for this command.
+- Use `./prometheus pickup --sim` on the development machine. **The shipped profile selects simulation.** Pickup requires `--real` or an explicitly named physical [profile](README.md#configure-a-run) for physical I/O. Check `--show-config` before running a new profile. Do not commit private station files.
 - Keep policy, image interpretation, planning, control, feedback and recording common. Add I/O to [robot_io.py](robot_io.py) and its adapters. Never send a simulated object pose to the controller or replay simulator targets on hardware.
 - [Stage 1](docs/shared-pickup.md) is the only shared manipulation skill. The [five-stage demo](docs/skills.md) includes a kettle handle grasp and optional human heating with `--stages 1,2,4,5`. The real switch placement differs. [Original request](docs/initial-prompt.md) · [Sources and wikis](docs/sources.md).
 - The older `./prometheus coffee` console connects to physical streams even though its task buttons run simulation. `pickup-check` and `dex3` also contact hardware. Avoid these for simulator-only work.

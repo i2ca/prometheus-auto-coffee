@@ -18,9 +18,32 @@ Use this workflow for **stage 1**. The same code observes the head RGB-D stream,
 
 In the web console, select **Plan pickup with GPT-6.3**. At **Ready**, review the plan, tick the confirmation and click **Start simulated pickup** once. Keep the tab focused. Close the session with Ctrl+C in the terminal after the review. The terminal prints the run folder.
 
-**Change from the DGX version** — bare `./prometheus pickup` now selects simulation. Choose `--real` explicitly on the DGX. Omit `--execute` for planning only on either device. Physical presets are also opt-in. The five-stage simulation below uses the original coffee scene and controller. Stages 2–5 have no hardware implementation.
+The shipped [config.yaml](config.yaml) defaults to simulation and planning only. Choose `--real` explicitly on the DGX. Use `--no-execute` for planning only on either device. Physical presets are also opt-in. The five-stage simulation below uses the original coffee scene and controller. Stages 2–5 have no hardware implementation.
 
 [Shared controller and transfer guide](docs/shared-pickup.md) · [Simulated head video](demo/pickup/head.mp4) · [Four views reviewed by Astra](demo/pickup/review.png)
+
+## Configure a run
+
+The launcher reads [config.yaml](config.yaml) from the repository. It documents each option, including units and device restrictions. Existing installations need PyYAML. Run `uv pip install --python .venv/bin/python -r requirements.txt` once after updating the checkout.
+
+The [simulated pickup profile](config/pickup-sim.yaml) enables guidance, review and video. Use these commands separately.
+
+```bash
+# Check settings without opening the camera, contacting the robot or calling Astra.
+./prometheus --config config/pickup-sim.yaml --show-config
+
+# Start the same simulated trial as the full pickup command above.
+./prometheus --config config/pickup-sim.yaml
+
+# Override just the mug position and recording for one run.
+./prometheus pickup --config config/pickup-sim.yaml --cup .310 -.170 --no-video
+```
+
+- **Precedence** — command-line arguments override the selected YAML file. A named `--config FILE` replaces the repository file. Missing keys use the built-in defaults. A command on the CLI overrides `command`. Without a command the shipped profile plays the saved video.
+- **Names** — use the long option without `--` in YAML. Write `true` or `false` for switches. The CLI supports `--video` and `--no-video`, and `--no-cup` clears a configured position. `--sim` selects `real: false`. `--headless` disables `open-browser` or `window`. Use `--through 2` to replace a configured list of stages.
+- **Sections** — `pickup` controls the shared mug controller. `simulation` applies to `local`, `gpt`, `head` and stage previews. `dashboard` covers the real and demo consoles. `monitor` applies to `coffee` and `pickup-check`. Other sections use their command name. `test` passes arguments directly to pytest.
+- **Paths** — `--config` can come before or after the command. Relative profile paths start at the caller's directory. Other relative paths start at the repository root. Keep private profiles in the ignored `config/local/` directory. Save a reusable profile with `./prometheus pickup --sim --execute --guide --show-config > my-trial.yaml`. Choose a new filename so shell redirection cannot truncate your input.
+- **Device changes** — physical pickup requires `--real` or an explicitly selected file containing `pickup.real: true`. Switching devices clears inherited execution, presets, calibration paths, host and simulated placement. Use `--no-execute` to clear inherited guidance, review and level-table checks. A physical profile still requires measured station files and operator confirmation for motion.
 
 ## What happened in the recorded five-stage run
 

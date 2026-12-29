@@ -1,0 +1,9 @@
+# Use with ./prometheus --config config/pickup-sim.yaml
+# Preview the selected settings with --show-config. Confirm motion in the browser.
+command: pickup
+pickup:
+  real: false          # Use only the MuJoCo adapter.
+  execute: true        # Enable one supervised pickup in the simulator.
+  guide: true          # Ask Astra whether to continue before closing the hand.
+  review: true         # Ask Astra to review the result after the stop.
+  video: true          # Record the simulated head camera in runs/sim-*/head.mp4.

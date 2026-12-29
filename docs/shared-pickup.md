@@ -12,6 +12,8 @@ After [installation](../README.md#run-from-a-fresh-clone), run from the reposito
 ./prometheus pickup --sim --execute --guide --review --video
 ```
 
+For the same settings in YAML, run `./prometheus --config config/pickup-sim.yaml`. Use `--show-config` to inspect a profile before starting. See [Configure a run](../README.md#configure-a-run) for precedence and device changes.
+
 1. Check **MuJoCo · Simulated pickup** in the local browser. If the browser does not open, use the entire private **Operator console** URL printed in the terminal.
 2. Select **Plan pickup with GPT-6.3**. Inspect the marked rim, table, sensor feedback and proposed skills. **Locate mug** alone only previews a detection.
 3. At **Ready**, tick the confirmation and click **Start simulated pickup** once within 30 seconds. Keep the tab focused. Escape or **Stop simulation** ends the trial. Losing focus or the heartbeat can stop it.
@@ -31,7 +33,7 @@ To change the starting position and exercise the depth and IMU table alignment u
 | Simulated camera and planning | `./prometheus pickup --sim` |
 | Physical camera and planning on the DGX, when authorized | `./prometheus pickup --real` |
 
-Omitting the device flag now selects **simulation**, including with `--execute`. The flags are mutually exclusive. The simulator rejects hardware addresses and private bench or mount files. The physical adapter rejects `--cup`. There is no fallback between devices. `--headless` suppresses browser launch and still requires the web operator.
+The shipped profile selects **simulation**, including with `--execute`. Physical pickup requires `--real` or an explicitly selected physical profile. The flags are mutually exclusive. The simulator rejects hardware addresses and private bench or mount files. The physical adapter rejects `--cup`. There is no fallback between devices. `--headless` suppresses browser launch and still requires the web operator.
 
 ## What Astra decides
 

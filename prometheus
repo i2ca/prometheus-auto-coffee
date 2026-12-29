@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd -- "$(dirname -- "$0")"
+root=$(cd -- "$(dirname -- "$0")" && pwd)
 export MUJOCO_GL="${MUJOCO_GL:-egl}"
 export OPENBLAS_NUM_THREADS=1
-mode="${1:-watch}"
-if [ $# -gt 0 ]; then shift; fi
 usage() {
     cat <<'HELP'
-Usage: ./prometheus [command] [options]
+Usage: ./prometheus [--config FILE] [command] [options]
+  --config FILE             Use this YAML file instead of the repository config.yaml
+  --show-config             Print effective settings and exit without opening devices
+  --no-FLAG                 Disable an enabled boolean, e.g. --no-video
   --list-stages             Show the plan without starting the simulator
   watch [--stage 0-5]       Play the recorded demo (default)
   local [--video]           Run the fixed sequence in a 3D window
@@ -38,53 +39,21 @@ This simulates human assistance in stage 3. Add --wait-for-human to pause
 until Enter. Use --list-stages with these options to preview the plan.
 HELP
 }
-case "$mode" in
+case "${1:-}" in
   -h|--help|help) usage; exit 0 ;;
-  --list-stages|stages) exec python3 stages.py --list-stages "$@" ;;
 esac
-if [ ! -x .venv/bin/python ]; then
-    echo 'Missing .venv. Follow the installation steps in README.md.' >&2
-    exit 1
+python="$root/.venv/bin/python"
+if [ ! -x "$python" ]; then
+    case "${1:-}" in
+      --list-stages|stages) python=python3 ;;
+      *) echo 'Missing .venv. Follow the installation steps in README.md.' >&2; exit 1 ;;
+    esac
 fi
-case "$mode" in
-  pickup)
-    exec .venv/bin/python real.py --pickup --port 0 "$@"
-    ;;
-  coffee)
-    if [ "$#" -ne 0 ]; then echo 'Usage: ./prometheus coffee' >&2; exit 2; fi
-    exec .venv/bin/python real.py --real --coffee-console --port 0 --open-browser
-    ;;
-  pickup-check)
-    if [ "$#" -ne 0 ]; then echo 'Usage: ./prometheus pickup-check (read-only)' >&2; exit 2; fi
-    exec .venv/bin/python real.py --real --stages 1 --port 0 --open-browser
-    ;;
-  configure) exec .venv/bin/python setup_station.py "$@" ;;
-  dex3) exec .venv/bin/python dex3_pressure.py "$@" ;;
-  --real|--dashboard-demo|--dashboard-gpt) exec .venv/bin/python real.py "$mode" "$@" ;;
-  head|gpt)
-    for option in "$@"; do
-        case "$option" in
-            --real|--dashboard-demo|--dashboard-gpt) exec .venv/bin/python real.py "$@" ;;
-        esac
-    done
-    ;;
-esac
-case "$mode" in
-  watch) exec .venv/bin/python player.py demo/videos "$@" ;;
-  locate) exec .venv/bin/python inspect_head.py "runs/locate-$(date +%Y%m%d-%H%M%S-%N)" "$@" ;;
-  local|gpt|head)
-    window=(--window)
-    options=()
-    for option in "$@"; do
-        case "$option" in
-            --headless) window=() ;;
-            --mode*) echo "Choose the mode using the first argument." >&2; exit 2 ;;
-            *) options+=("$option") ;;
-        esac
-    done
-    dir="runs/$mode-$(date +%Y%m%d-%H%M%S-%N)"
-    exec .venv/bin/python run.py "$dir" --mode "$mode" "${window[@]}" "${options[@]}" ;;
-  verify) exec .venv/bin/python verify.py "${1:-demo}" ;;
-  test) exec .venv/bin/python -m pytest -q "$@" ;;
-  *) usage >&2; exit 2 ;;
-esac
+# Pass pytest options through untouched, even while editing a broken profile.
+if [ "${1:-}" = test ]; then
+    shift
+    cd -- "$root"
+    exec "$python" -m pytest -q "$@"
+fi
+# The launcher resolves --config against the caller's directory before changing cwd.
+exec "$python" "$root/launcher.py" "$@"
