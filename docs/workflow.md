@@ -14,6 +14,12 @@ From the repository root, preview the selection, then run either the offline or 
 
 The offline profile runs all nine tasks in the terminal. The last command opens a web console using the default Astra policy. Check the image and the starting condition, tick the checkbox and click **Start simulation**. **Stop simulation** or Escape cancels a running simulation. Use Ctrl+C in the terminal to close the console after inspection. With the shipped settings, `./prometheus` alone opens a preview.
 
+### Motion and waiting time
+
+In the web console, MuJoCo targets one second of motion per second of wall time. A slow frame can extend a movement. The simulator never speeds up to recover time spent waiting for Astra. The **Simulation time (s)** reading pauses while Astra locates a landmark or plans the next batch. The amber **Thinking · mm:ss** badge shows the elapsed wall time for that request. Each new request starts at zero, and refreshing the page keeps the current count.
+
+Use `./prometheus --execute --policy local` to watch the same scene with offline examples and no model waits. Simulated runs with `--headless` run as fast as the computer allows. Video recordings follow simulated time and omit the pauses for inference.
+
 ## State transitions
 
 The [machine](../task_machine.py) visits enabled tasks in this order, regardless of YAML key order. Each row starts from the preceding row's result. Task 1 starts with open hands, the ready posture and an empty, upright mug in reach. The links provide **MuJoCo** snapshots taken after each successful task on the default scene.

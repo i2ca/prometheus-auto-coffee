@@ -88,7 +88,7 @@ function showMetrics(metrics) {
     const group = document.createElement("div");
     const key = document.createElement("dt");
     const reading = document.createElement("dd");
-    text(key, label);
+    text(key, state.backend === "sim" && label === "Time (s)" ? "Simulation time (s)" : label);
     text(reading, value ?? "—");
     group.append(key, reading);
     return group;
@@ -149,7 +149,13 @@ function commandItem(command) {
 
 const decisionKeys = new WeakMap();
 
-function showDecisions(decisions, tasks) {
+function thinkingLabel(seconds) {
+  const minutes = String(Math.floor(seconds / 60)).padStart(2, "0");
+  const remainder = String(Math.floor(seconds % 60)).padStart(2, "0");
+  return "Thinking · " + minutes + ":" + remainder;
+}
+
+function showDecisions(decisions, tasks, thinking) {
   el("decisions").hidden = !decisions?.length;
   if (!decisions?.length) return;
   const latest = el("latest-decision");
@@ -174,18 +180,20 @@ function showDecisions(decisions, tasks) {
     const {task, round, action, evidence, commands = []} = decision;
     const number = tasks.find(t => t.id === task)?.number;
     const step = number ? "Task " + String(number).padStart(2, "0") : task;
-    text(row.querySelector(".turn"), step + " · Round " + round);
+    text(row.querySelector(".turn"), step + " · " + (round === null ? "Localization" : "Round " + round));
     const badge = row.querySelector(".badge");
     const requests = commands.length + (commands.length === 1 ? " command" : " commands");
     const labels = {act: requests + " requested", finish: "Finish requested", stop: "Stop requested", rejected: "Rejected before motion"};
     status(badge, labels[action] || action);
-    badge.dataset.tone = ["stop","rejected"].includes(action) ? "bad" : action === "act" ? "good" : "";
+    badge.dataset.tone = {thinking: "thinking", act: "good", stop: "bad", rejected: "bad"}[action] || "";
     text(row.querySelector(".evidence"), evidence || "Awaiting evidence.");
     const list = row.querySelector(".commands");
     list.replaceChildren(...commands.map(commandItem));
     list.scrollTop = 0;
     decisionKeys.set(row, signature);
   });
+  // The server clock advances even when the decision itself is unchanged.
+  if (thinking) text(latest.querySelector(".badge"), thinking);
 }
 
 const fresh = () => state && now() - stateAt < 2000;
@@ -233,14 +241,17 @@ function render(data) {
   notice("message", data.message || "");
   el("entry").hidden = !task?.requirement || data.phase === "finished";
   text(el("requirement"), task?.requirement || "");
-  text(el("action"), data.action || (real ? "Observation only" : "No active movement"));
-  notice("policy", data.policy || "");
+  const thinking = data.thinking_s == null ? "" : thinkingLabel(data.thinking_s);
+  const action = data.action || (real ? "Observation only" : "No active movement");
+  text(el("action"), thinking ? "Simulation paused while Astra analyzes the scene." : action);
+  notice("policy", thinking ? "Astra · " + thinking : data.policy || "");
+  el("policy").dataset.tone = thinking ? "thinking" : "";
   el("recording").hidden = !data.recording;
   text(el("attestation"), data.attestation || "");
   text(el("report"), attestations.get(data.confirm_path) || "");
   showSequence(data.tasks, data.current);
   showMetrics(data.metrics || {});
-  showDecisions(data.decisions, data.tasks);
+  showDecisions(data.decisions, data.tasks, thinking);
   controls();
 }
 

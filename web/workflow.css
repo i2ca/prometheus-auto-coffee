@@ -12,6 +12,10 @@ main { grid-template-columns: minmax(0, 1.55fr) minmax(415px, 1fr); }
 .action p { margin-top: 6px; color: var(--muted); }
 .action .row { flex-wrap: wrap; }
 #policy { font: 600 12px/1.5 var(--mono); }
+.badge[data-tone="thinking"] {
+  background: #ffe19a; color: #653600; font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .metrics {
   display: grid; gap: 16px 20px; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
   border-top: 1px solid var(--rule);

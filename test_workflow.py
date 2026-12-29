@@ -155,6 +155,44 @@ def test_simulation_stop_invalidates_pending_start(tmp_path):
     assert app.cancelled.is_set() and not app.confirmed.is_set()
 
 
+def test_thinking_timer_resets_between_localization_and_planning(tmp_path, monkeypatch):
+    app = workflow.Workflow(DEFAULTS, tmp_path)
+    app.update(phase="running")
+    clock = Mock(return_value=10.0)
+    monkeypatch.setattr(workflow, "time", SimpleNamespace(monotonic=clock))
+    locating = dict(task=TASKS[0].id, round=None, action="thinking")
+    app.decision(locating)
+    clock.return_value += 4.5
+    assert app.snapshot()["thinking_s"] == 4.5
+    assert app.snapshot()["decisions"] == [locating]
+
+    planning = dict(locating, round=1)
+    app.decision(planning)
+    assert app.snapshot()["thinking_s"] == 0
+    clock.return_value += 67.25
+    assert app.snapshot()["thinking_s"] == 67.25
+    assert app.snapshot()["decisions"] == [planning]
+
+    command = dict(planning, action="act")
+    app.decision(command)
+    assert "thinking_s" not in app.snapshot()
+    assert app.snapshot()["decisions"] == [command]
+    app.decision(dict(planning, round=2))
+    assert app.snapshot()["thinking_s"] == 0
+    app.command("/api/stop")
+    assert "thinking_s" not in app.snapshot()
+    assert app.snapshot()["decisions"] == [command]
+
+
+def test_failed_request_leaves_no_pending_round(tmp_path):
+    app = workflow.Workflow(DEFAULTS, tmp_path)
+    app.update(phase="running")
+    app.decision(dict(task=TASKS[0].id, round=1, action="thinking"))
+    app.update(phase="error")
+    assert "thinking_s" not in app.snapshot()
+    assert not app.snapshot().get("decisions")
+
+
 @pytest.mark.parametrize(
     "reply",
     [

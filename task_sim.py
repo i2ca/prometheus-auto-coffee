@@ -1,6 +1,7 @@
 """Full coffee-scene adapter. Continue from measured contacts or a MuJoCo checkpoint."""
 
 from pathlib import Path
+from time import monotonic
 
 import numpy as np
 
@@ -37,6 +38,7 @@ class SimTasks:
                 raise ValueError("Unknown checkpoint task")
         self.renderer = None
         self.sim.hook = self._step
+        self._deadline = 0.0
 
     def __enter__(self):
         self.renderer = mj.Renderer(self.sim.m, 720, 960)
@@ -79,17 +81,24 @@ class SimTasks:
         self.bench.update(sim)
         if self.bench.prohibited or not np.isfinite(sim.d.qpos).all():
             raise RuntimeError(f"Invalid motion during {sim.action}: {self.bench.prohibited}")
+        # Pace the live simulation in 20 ms increments. Drop any time debt after
+        # a model request or a slow frame so the next movement never races ahead.
+        if self.options["open-browser"] and sim.steps % 10 == 0:
+            now = monotonic()
+            self._deadline = max(now, self._deadline + 10 * sim.m.opt.timestep)
+            if self.cancelled.wait(self._deadline - now):
+                raise InterruptedError("Simulation stopped.")
         if sim.steps % 50 == 0 and (self.options["video"] or self.options["open-browser"]):
             self.publish(sim.action, self.metrics(), self.frame())
 
     def _localize(self, task, directory):
-        name = {
-            "pick_up_mug": "mug",
-            "place_mug_under_filter": "grounds",
-            "turn_on_kettle": "switch",
-            "pick_up_kettle": "lid",
-            "pour_water": "grounds",
-        }.get(task.id)
+        name, label = {
+            "pick_up_mug": ("mug", "mug rim"),
+            "place_mug_under_filter": ("grounds", "filter opening"),
+            "turn_on_kettle": ("switch", "kettle switch"),
+            "pick_up_kettle": ("lid", "kettle lid"),
+            "pour_water": ("grounds", "filter opening"),
+        }.get(task.id, (None, None))
         if name is None:
             return
         if self.options["policy"] == "local":
@@ -103,6 +112,15 @@ class SimTasks:
         frame = self.frame()
         folder = directory / "localization"
         print(f"Locate {name} in the head image", flush=True)
+        self.notify(
+            dict(
+                task=task.id,
+                round=None,
+                action="thinking",
+                commands=[],
+                evidence=f"Locating the {label} in the head image…",
+            )
+        )
         response = request(frame, [name], folder, cancelled=self.cancelled)
         camera = Camera.from_mujoco(self.sim.m, self.sim.d, frame.shape)
         target = measure(frame, name, response, camera, TABLE)

@@ -5,6 +5,7 @@ from threading import Event
 import numpy as np
 import pytest
 
+import task_sim
 from engine import TABLE, Sim
 from monitor import Bench, tilt
 from serving import SERVE_XY
@@ -24,6 +25,33 @@ def session(folder, resume=None, human=False):
         "human-kettle": human,
     }
     return SimTasks(options, folder, Event(), lambda *args: None)
+
+
+def test_live_clock_excludes_thinking_time_and_interrupts_wait(tmp_path, monkeypatch):
+    port = session(tmp_path)
+    clock = 100.0
+
+    def advance(seconds):
+        nonlocal clock
+        assert seconds >= 0
+        clock += seconds
+        return False
+
+    monkeypatch.setattr(task_sim, "monotonic", lambda: clock)
+    monkeypatch.setattr(port.cancelled, "wait", advance)
+    monkeypatch.setattr(port, "frame", lambda: None)
+    port.sim.wait(0.2)
+    assert clock == 100.0  # Headless runs have no wall-clock delay.
+    port.options["open-browser"] = True
+    port.sim.wait(0.2)
+    for pause in (0, 8.5):
+        clock += pause
+        start = clock
+        port.sim.wait(0.5)
+        assert clock - start == pytest.approx(0.5, abs=0.021)
+    monkeypatch.setattr(port.cancelled, "wait", lambda seconds: True)
+    with pytest.raises(InterruptedError):
+        port.sim.wait(0.5)
 
 
 @pytest.fixture(scope="module")

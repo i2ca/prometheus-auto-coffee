@@ -34,6 +34,7 @@ class Workflow:
         self.confirmed = threading.Event()
         self.camera = self
         self.frame = self.writer = None
+        self.pending_decision = None
         self.state = dict(
             backend=self.backend,
             device="Prometheus" if self.hardware else simulator(options).label,
@@ -76,12 +77,26 @@ class Workflow:
     def snapshot(self):
         with self.lock:
             data = self.state.copy()
+            if (
+                self.pending_decision is not None
+                and data["phase"] == "running"
+                and not self.cancelled.is_set()
+            ):
+                event, started = self.pending_decision
+                data["thinking_s"] = time.monotonic() - started
+                data["decisions"] = [*data.get("decisions", []), event]
         if self.hardware:
             data["metrics"] = self.port.metrics()
         return data
 
     def decision(self, event):
         with self.lock:
+            # A pending request is transient. Localization and failed requests
+            # must never become extra rounds in the recorded decision history.
+            if event["action"] == "thinking":
+                self.pending_decision = (event, time.monotonic())
+                return
+            self.pending_decision = None
             decisions = self.state.get("decisions", [])
             if decisions and (decisions[-1]["task"], decisions[-1]["round"]) == (
                 event["task"],
