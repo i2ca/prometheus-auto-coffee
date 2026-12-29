@@ -1,4 +1,4 @@
-"""Replay only synthetic camera decisions through the live planner and simulator."""
+"""Replay only synthetic camera decisions through the historical simulation benchmark."""
 
 import json
 from pathlib import Path
@@ -9,7 +9,7 @@ import pytest
 
 import gpt_cli
 import head_vision
-import task_sim
+from archive import full_scene as task_sim
 from cli_config import DEFAULTS
 from coffee_motion import CoffeeMotion
 from motion_control import Replan
@@ -99,3 +99,19 @@ def test_recorded_pickup_with_no_example_batches(tmp_path, monkeypatch):
         assert port.measurements()["cup_mm"] == pytest.approx(82.69, abs=1)
         assert port.bench.fingers("right", "copo") == 3
         assert next(decisions, None) is None
+
+
+def test_archived_wrist_transfer_uses_recorded_replies(tmp_path, monkeypatch):
+    from archive.wrist_experiment import WRIST_GOAL, WristTrial
+    from task_policy import run_goal
+
+    record = json.loads(Path(__file__).with_name("demo").joinpath("primitives", "wrist.json").read_text())
+    replies = iter(record["decisions"])
+    monkeypatch.setattr(gpt_cli, "resolve_codex", lambda: "offline")
+    monkeypatch.setattr(gpt_cli, "codex", lambda *a, **kw: next(replies))
+    cancelled = Event()
+    with task_sim.SimTasks(DEFAULTS, tmp_path, cancelled, lambda *a: None) as session:
+        port = WristTrial(session, WRIST_GOAL)
+        run_goal(WRIST_GOAL, port, tmp_path / "decisions", cancelled, policy="astra")
+        assert port.verified() and next(replies, None) is None
+        np.testing.assert_allclose(port.displacement(), record["displacement_mm"], atol=0.1)

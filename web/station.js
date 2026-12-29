@@ -4,29 +4,47 @@ const el = id => document.getElementById(id);
 const token = location.hash.slice(1);
 const canvas = el("frame");
 const context = canvas.getContext("2d");
-const button = el("start-pickup");
-const confirmBox = el("confirm");
-const now = () => performance.now();
-const trialEnded = ["latching", "reviewing", "stopped", "finished"];
-const locateBlocked = ["locating", "inspecting", "deciding", "checking", "planning", "moving", ...trialEnded];
-const simPickup = data => data?.pickup && data.backend === "sim";
-const modes = {
-  gpt: ["GPT-6.3 · Simulation", "good", "Choose the last stage. GPT-6.3 selects each action from simulated images. Each run uses model quota. No physical robot is connected."],
-  demo: ["Demo · Motion off", "", "Uses a recorded observation. No model call or motor commands."],
-  shadow: ["Shadow · Motion off", "good", "Locate mug and Inspect scene each send one head image to GPT-6.3. Motor commands are disabled."],
-  pose: ["Poses · Physical robot", "warn", "The Jetson closes both hands and moves the waist and arms. The hands stay closed at rest. Closing this page will not stop motion. Use the physical stop."],
-  pose_plan: ["Real poses · Pickup planning only", "warn", "The Jetson moves both arms and hands."],
-  execute: ["Real poses · Physical pickup", "warn", "Review the result before moving."],
+const views = {
+  rgb: {name: "Head camera", path: "frame.jpg"},
+  depth: {name: "Head depth", path: "depth.jpg"},
+  front: {name: "Front camera", path: "front.jpg"},
 };
+// Selection is local to this tab. Keep the label and overlays tied to the
+// returned image, even on quick clicks or while the front camera starts.
+let selectedView = "rgb";
+let displayedView = "rgb";
+const button = el("init-tasks");
+const now = () => performance.now();
+const holdPhases = ["holding", "reviewing", "verifying", "observing", "finished"];
+const stopPhases = ["latching", "stopped", "blocked"];
+const afterMotion = [...stopPhases, ...holdPhases];
+const idlePhases = ["idle", "reported", "preview"];
+const planningPhases = ["locating", "planning", "deciding", "inspecting"];
+const modes = {
+  shadow: ["Read only", "good"],
+  pose_plan: ["Arm poses and preview", "warn"],
+  execute: ["Supervised motion", "warn"],
+};
+const tones = {
+  ready: "good", preview: "good", finished: "good", passed: "good",
+  moving: "warn", holding: "warn", reported: "warn", verifying: "warn", blocked: "warn",
+  error: "bad", stopped: "bad", rejected: "bad", unconfirmed: "bad", failed: "bad",
+};
+const firstTask = data => data.current === data.tasks[0]?.id;
+const requiresHeight = data => data.mode === "execute" && data.level_table;
 
 let state = null;
 let stateAt = -Infinity;
 let frameAt = -Infinity;
 let cameraError = "";
 let lastEvents = "";
-let locating = false;
+let pending = false;
+let actionAt = -Infinity;
+let stopRequested = false;
+let poseSession = null;
 let active = null;
-let usedChallenge = null;
+let usedPose = null;
+let usedInit = null;
 
 async function api(path, body, timeout = 1400) {
   const options = {
@@ -44,7 +62,9 @@ async function api(path, body, timeout = 1400) {
   const response = await fetch("/api/" + path, options);
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
-    throw new Error(data.error || "Station request failed (" + response.status + ")");
+    const error = new Error(data.error || "Station request failed (" + response.status + ")");
+    error.declined = response.status === 409;
+    throw error;
   }
   return response;
 }
@@ -60,219 +80,35 @@ function alertOperator(text) {
   el("error").hidden = !text;
 }
 
-const taskList = el("task-list");
-const replay = el("replay");
-let selectedStage = 0;
-let replayRequest = 0;
-let simulationPending = false;
-let through = 5;
-let coffeeFrame = 0;
-let coffeeFetching = false;
-
-async function drawCoffeeFrame(sequence) {
-  if (!sequence || coffeeFetching || sequence === coffeeFrame) return;
-  coffeeFetching = true;
-  try {
-    const response = await api("coffee.jpg");
-    const image = await createImageBitmap(await response.blob());
-    try {
-      if (state?.simulation?.frame >= sequence) {
-        el("coffee-frame").getContext("2d").drawImage(image, 0, 0);
-        coffeeFrame = sequence;
-      }
-    } finally {
-      image.close();
-    }
-  } catch {
-    // A new run discards the previous frame. Retry on the next state poll.
-  } finally {
-    coffeeFetching = false;
-  }
-}
-
-async function coffeeCommand(action) {
-  if (!state?.coffee_console || !currentState() || simulationPending || state.simulation?.running) return;
-  el("coffee-frame").getContext("2d").clearRect(0, 0, 640, 480);
-  el("coffee-view").hidden = false;
-  await simulationCommand("coffee/" + action);
-}
-el("coffee-initial").addEventListener("click", () => coffeeCommand("initial"));
-el("coffee-rest").addEventListener("click", () => coffeeCommand("rest"));
-el("coffee-close").addEventListener("click", () => { el("coffee-view").hidden = true; });
-async function stopCoffee() {
-  if (!state?.coffee_console || !state.simulation?.running) return;
-  try {
-    await api("coffee/stop", {});
-  } catch (err) {
-    alertOperator(err.message);
-  }
-}
-el("coffee-stop").addEventListener("click", stopCoffee);
-
-function selectThrough(stage) {
-  through = stage;
-  for (const [i, item] of [...taskList.children].entries()) {
-    item.setAttribute("aria-pressed", String(i + 1 === stage));
-    item.classList.toggle("included", i + 1 < stage);
-  }
-  show("run-gpt", stage === 5 ? "Run all 5 stages" :
-       stage === 1 ? "Run stage 1" : "Run stages 1–" + stage);
-}
-
-async function simulationCommand(path) {
-  if (simulationPending || !currentState()) return;
-  simulationPending = true;
-  alertOperator("");
-  refresh();
-  try {
-    await api(path, {});
-  } catch (err) {
-    alertOperator(err.message);
-  } finally {
-    simulationPending = false;
-    refresh();
-  }
-}
-for (const mode of ["demo", "gpt"]) {
-  el(mode + "-mode").addEventListener("click", () => simulationCommand("mode/" + mode));
-}
-el("run-gpt").addEventListener("click", () => {
-  if (state?.mode === "gpt" && !el("run-gpt").disabled) simulationCommand("simulate-gpt/" + through);
-});
-
-function closePreview() {
-  replayRequest++;
-  selectedStage = 0;
-  if (replay.src) {
-    URL.revokeObjectURL(replay.src);
-    replay.removeAttribute("src");
-    replay.load();
-  }
-  el("preview").hidden = el("clip-error").hidden = true;
-  for (const item of taskList.children) item.setAttribute("aria-pressed", "false");
-}
-
-async function previewStage(stage) {
-  if (!currentState() || active || state.phase === "moving") return;
-  if (state.coffee_console) return coffeeCommand(stage);
-  if (state.mode === "gpt") {
-    selectThrough(stage);
-    return;
-  }
-  closePreview();
-  const request = replayRequest;
-  selectedStage = stage;
-  taskList.children[stage - 1].setAttribute("aria-pressed", "true");
-  el("preview").hidden = false;
-  show("preview-title", state.tasks[stage - 1]);
-  const local = ["shadow", "demo"].includes(state.mode);
-  el("simulate").hidden = !local;
-  el("mug-check").hidden = stage !== 1 || state.mode === "pose";
-  show("simulate", stage === 1 ? "Simulate stage 1" : "Simulate stages 1–" + stage);
-  show("task-help", local ?
-    "Run a fresh simulation from the start through this task. The video is a saved example. No camera image is sent and the robot stays under separate control." :
-    "Replay only. Open Demo or Shadow to run a new simulation.");
-  refresh();
-  try {
-    const clip = await (await api("replay/" + stage, undefined, 5000)).blob();
-    if (request !== replayRequest) return;
-    replay.src = URL.createObjectURL(clip);
-    await replay.play();
-  } catch (err) {
-    if (request !== replayRequest || err.name === "NotAllowedError") return;
-    el("clip-error").hidden = false;
-    show("clip-error", "Could not play the simulation. " + err.message);
-  }
-}
-
 function updateTasks(data) {
-  if (data.pickup) {
-    el("tasks").hidden = true;
-    show("camera-title", simPickup(data) ? "MuJoCo · Head camera" : "Prometheus · Head camera");
-    return;
-  }
-  if (!data.tasks) return;
-  if (!taskList.childElementCount) {
-    data.tasks.forEach((title, i) => {
-      const task = document.createElement("button");
-      const number = document.createElement("span");
-      number.textContent = String(i + 1).padStart(2, "0");
-      task.append(number, title);
-      task.setAttribute("aria-controls", "preview");
-      task.setAttribute("aria-pressed", "false");
-      task.addEventListener("click", () => previewStage(i + 1));
-      taskList.append(task);
-    });
-    el("tasks").hidden = false;
-  }
-  const gpt = data.mode === "gpt";
-  const sim = data.simulation;
-  const coffee = !!data.coffee_console;
-  document.body.toggleAttribute("data-coffee", coffee);
-  el("coffee-poses").hidden = el("coffee-help").hidden = !coffee;
-  show("camera-title", coffee ? "Prometheus · Read-only camera" : "Head camera");
-  if (coffee) {
-    show("tasks-title", "Arm poses and coffee tasks");
-    taskList.setAttribute("aria-label", "Run MuJoCo through the selected coffee task");
-    for (const [i, item] of [...taskList.children].entries()) {
-      item.setAttribute("aria-controls", "coffee-view");
-      item.setAttribute("aria-pressed", String(sim?.action === i + 1));
-    }
-    el("sim-result").hidden = !sim;
-    el("coffee-close").hidden = !!sim?.running;
-    if (sim) {
-      if (sim.running) el("coffee-view").hidden = false;
-      show("sim-result", sim.message, sim.running || sim.cancelled ? "" : sim.passed ? "good" : "bad");
-      drawCoffeeFrame(sim.frame);
-    }
-    return;
-  }
-  el("sim-modes").hidden = !gpt && data.mode !== "demo";
-  if (state?.mode !== data.mode) {
-    closePreview();
-    for (const item of taskList.children) {
-      item.classList.remove("included");
-      item.setAttribute("aria-controls", gpt ? "run-gpt" : "preview");
-    }
-    for (const mode of ["demo", "gpt"]) {
-      el(mode + "-mode").setAttribute("aria-pressed", String(data.mode === mode));
-    }
-    taskList.setAttribute("aria-label", gpt ? "Choose the final simulation stage" : "Choose a coffee task to preview");
-    if (gpt) selectThrough(sim?.stage || 5);
-  }
-  if (gpt && sim?.running && sim.stage !== through) selectThrough(sim.stage);
-  el("sim-result").hidden = !sim;
-  if (sim) {
-    const title = "MuJoCo · " + data.tasks[sim.stage - 1];
-    const activity = data.phase === "deciding" ? "Waiting for GPT-6.3" : "Running…";
-    show("sim-result", sim.running ? title + " · " + activity :
-      title + (sim.cancelled ? " · " : sim.passed ? " · Passed · " : " · Failed · ") + sim.metric,
-      sim.running ? "" : sim.passed ? "good" : "bad");
-  }
-}
+  const tasks = data.tasks;
+  const enabled = tasks.filter(t => t.status !== "skipped");
+  const complete = enabled.filter(t => ["passed", "observed"].includes(t.status)).length;
+  show("count", complete + " of " + enabled.length + " complete");
+  el("task-progress").max = Math.max(1, enabled.length);
+  el("task-progress").value = complete;
+  el("tasks").hidden = false;
 
-el("close-preview").addEventListener("click", () => {
-  taskList.children[selectedStage - 1]?.focus();
-  closePreview();
-});
-el("mug-check").addEventListener("click", () => {
-  closePreview();
-  el("locate").scrollIntoView({block: "center"});
-  el("locate").focus({preventScroll: true});
-});
-el("simulate").addEventListener("click", async () => {
-  if (!selectedStage || !currentState() || simulationPending || el("simulate").disabled) return;
-  simulationPending = true;
-  refresh();
-  try {
-    await api("simulate/" + selectedStage, {});
-  } catch (err) {
-    alertOperator(err.message);
-  } finally {
-    simulationPending = false;
-    refresh();
+  // Keep open condition details and keyboard focus stable across sensor updates.
+  const list = el("task-list");
+  if (list.children.length !== tasks.length) {
+    list.replaceChildren(...tasks.map(() => el("task").content.cloneNode(true)));
   }
-});
+  tasks.forEach((task, i) => {
+    const item = list.children[i];
+    if (task.id === data.current) item.setAttribute("aria-current", "step");
+    else item.removeAttribute("aria-current");
+    if (item.dataset.status === task.status && item.dataset.id === task.id) return;
+    item.dataset.id = task.id;
+    item.dataset.status = task.status;
+    item.querySelector(".num").textContent = String(task.number).padStart(2, "0");
+    item.querySelector(".name").textContent = task.title;
+    item.querySelector(".condition").textContent = task.requirement;
+    const status = item.querySelector(".status");
+    status.textContent = task.status[0].toUpperCase() + task.status.slice(1);
+    status.dataset.tone = tones[task.status] || "";
+  });
+}
 
 let referenceKey = null;
 async function updateReference(reference) {
@@ -289,7 +125,7 @@ async function updateReference(reference) {
     const blob = await (await api("reference.jpg")).blob();
     if (key !== referenceKey) return;
     const time = new Date(reference.timestamp * 1000).toLocaleTimeString();
-    const label = reference.final ? "End of motion" : "Image selected for GPT";
+    const label = reference.final ? "End of motion" : "Task 1 · Image selected for GPT";
     show("reference-label", label + " · " + time + " · Still image");
     image.src = URL.createObjectURL(blob);
     el("reference").hidden = false;
@@ -299,25 +135,88 @@ async function updateReference(reference) {
   }
 }
 
+function nextView() {
+  const options = state?.camera.views || ["rgb"];
+  return options[(options.indexOf(selectedView) + 1) % options.length];
+}
+
+function cycleCamera() {
+  if (!live()) return;
+  selectedView = nextView();
+}
+
+// The native button also dispatches a click here on Enter or Space.
+el("camera-bar").addEventListener("click", cycleCamera);
+el("viewer").addEventListener("click", cycleCamera);
+
+function updateCamera(connected) {
+  const camera = state?.camera;
+  const options = camera?.views || ["rgb"];
+  if (!options.includes(selectedView)) selectedView = "rgb";
+  const canCycle = connected && options.length > 1;
+  const label = "Switch to " + views[nextView()].name.toLowerCase();
+  el("next-view").hidden = !canCycle;
+  el("next-view").setAttribute("aria-label", label);
+  for (const id of ["viewer", "camera-bar"]) {
+    if (canCycle) el(id).title = label;
+    else el(id).removeAttribute("title");
+  }
+  const index = Math.max(0, options.indexOf(displayedView));
+  show("view-count", (index + 1) + " / " + options.length);
+  show("view-name", views[displayedView].name);
+  show("sensor", displayedView === "front" ? "Observer" : camera?.sensor || "");
+  canvas.setAttribute("aria-label", views[displayedView].name);
+  el("depth-key").hidden = !connected || displayedView !== "depth";
+  if (!el("depth-key").hidden) {
+    const [near, far] = camera.depth_range_mm;
+    show("near", "Near " + (near / 1000).toFixed(2) + " m");
+    show("far", "Far " + (far / 1000).toFixed(2) + " m");
+  }
+  el("view-note").hidden = !connected || displayedView !== "rgb" || displayedView === selectedView;
+  if (!el("view-note").hidden) {
+    show("view-note", "Waiting for " + views[selectedView].name.toLowerCase() + "…");
+  }
+  if (connected) updatePlacement(state);
+  else el("placement").hidden = true;
+}
+
+function placementView(data) {
+  return displayedView === "rgb" && data.running && data.camera.ok && data.bridge.ok ?
+    data.placement : null;
+}
+
+function updatePlacement(data) {
+  const p = placementView(data);
+  el("placement").hidden = !p;
+  if (!p) return;
+  const xy = values => values.map(n => n.toFixed(1)).join(", ");
+  show("placement-target", "Target X, Y (" + xy(p.target_xy_mm) + ") mm · Margin " +
+    p.margin_mm.toFixed(1) + " mm");
+  if (data.phase === "moving") {
+    show("placement-error", "Moving · Checking alignment at the next observation");
+  } else if (!p.mug_uv) {
+    show("placement-error", p.reason);
+  } else {
+    show("placement-error", "Last rim offset " + p.error_mm.toFixed(1) +
+      " mm · ΔX, ΔY (" + xy(p.error_xy_mm) + ") mm", p.centered ? "" : "warn");
+  }
+}
+
 function updateReadings(data) {
-  const target = data.target;
+  const showingMug = firstTask(data);
+  const target = showingMug && data.target?.uv ? data.target : null;
   const bridge = data.bridge;
-  const gpt = data.mode === "gpt";
-  const demo = data.mode === "demo" || gpt;
-  show("feedback-title", gpt ? "Simulation progress" : simPickup(data) ? "Simulation feedback" : "Robot feedback");
-  show("confidence-label", gpt ? "Source" : "Confidence");
-  show("sensor", data.camera.sensor || "");
+  el("readings").hidden = !showingMug || (!data.task_controls && !target);
+  el("recording").hidden = !data.recording;
   const issues = data.planning_issues || [];
   updateReference(data.reference);
-  const note = [data.camera.mug_guide && !data.objects?.length ?
-    "Yellow outline shows the test area for the rim center. Reach still needs a path check." : "",
-    issues.length ? (data.mode === "execute" ? "Pickup blocked. " : "Pixels only. ") +
+  const note = [issues.length ? "Planning blocked. " +
     issues.join(". ") + "." : "", ...(data.pickup_notes || [])]
     .filter(Boolean).join(" ");
   show("planning-issues", note);
-  el("planning-issues").hidden = !note;
+  el("planning-issues").hidden = !showingMug || !note;
   show("pixel", target ? target.uv.map(Math.round).join(", ") + " px" : "—");
-  show("confidence", gpt ? "MuJoCo" : target ? Math.round(100 * target.confidence) + "%" : "—");
+  show("confidence", target ? Math.round(100 * target.confidence) + "%" : "—");
   show("position", target?.xyz_m ? target.xyz_m.map(n => Math.round(n * 1000)).join(", ") + " mm" : "—");
   const fit = target?.rim_fit;
   el("rim-fit").hidden = !fit;
@@ -327,7 +226,7 @@ function updateReadings(data) {
       " (min " + fit.min_score.toFixed(2) + ") · Gap to alternative center " +
       fit.gap.toFixed(3) + " (min " + fit.min_gap.toFixed(2) + ")");
   }
-  const depth = data.depth_check;
+  const depth = showingMug ? data.depth_check : null;
   el("depth-check").hidden = !depth;
   if (depth) {
     const offset = Number.isFinite(depth.delta_mm) ?
@@ -345,8 +244,7 @@ function updateReadings(data) {
       " · Surface sectors " + depth.surface_sectors + "/16" : "";
     const surface = depth.surface;
     if (surface) {
-      const heading = (simPickup(data) ? "MuJoCo · " : data.mode === "execute" ? "Physical · " : "Shadow · ") +
-        "Level table Z at mug " + (surface.level_z_m * 1000).toFixed(1) +
+      const heading = "Level table Z at mug " + (surface.level_z_m * 1000).toFixed(1) +
         " mm relative to pelvis · Before alignment " + (surface.z_m * 1000).toFixed(1) +
         " mm · IMU correction " + surface.tilt_difference_deg.toFixed(1) +
         "° · Original profile " + depth.configured_mm.toFixed(1) + " mm";
@@ -360,15 +258,11 @@ function updateReadings(data) {
     }
   }
   show("robot", data.robot);
-  show("bridge", demo ? "Demo" : bridge.ok ? bridge.mode || "Online" : "Offline",
-       demo ? "" : bridge.ok ? "good" : "bad");
+  show("bridge", bridge.ok ? bridge.mode || "Online" : "Offline", bridge.ok ? "good" : "bad");
   const start = bridge.start_issues;
-  const checkingStart = !data.pickup || (data.phase !== "moving" && !trialEnded.includes(data.phase));
-  el("start-row").hidden = !checkingStart || (!data.pickup && data.mode !== "shadow");
-  show("start-pose", !start ? "Unavailable" : start.length ? "Check pose" :
-       bridge.right_at_rest ? "Rest · Shadow OK" : "Shadow OK",
-       !start ? "" : start.length ? "warn" : "good");
-  if (data.pickup) show("start-pose", ({rest: "Rest", initial: "Initial", other: "Other"})[bridge.right_pose] ||
+  const checkingStart = showingMug && !data.running && data.task_controls && idlePhases.includes(data.phase);
+  el("start-row").hidden = !checkingStart;
+  show("start-pose", ({rest: "Rest", initial: "Initial", other: "Other"})[bridge.right_pose] ||
     "Unavailable", start && !start.length ? "good" : "warn");
   el("start-details").hidden = el("start-row").hidden || !start?.length;
   show("start-details", start?.join(" · ") || "", "warn");
@@ -386,22 +280,45 @@ function updateReadings(data) {
   el("tilt-row").hidden = !tilt;
   if (tilt) show("base-tilt", tilt.peak.toFixed(4) + " / " + tilt.limit.toFixed(3) + " rad",
                  tilt.peak > tilt.limit ? "bad" : "");
-  const panicKnown = !demo && bridge.ok && typeof bridge.panic === "boolean";
+  const panicKnown = bridge.ok && typeof bridge.panic === "boolean";
   show("panic", !panicKnown ? "—" : bridge.panic ? "Tripped" : !bridge.gpio_ok ? "Check GPIO" : "Clear",
        !panicKnown ? "" : bridge.panic || !bridge.gpio_ok ? "bad" : "good");
   show("reason", bridge.reason || "");
-  el("reason").hidden = !bridge.reason || demo;
+  el("reason").hidden = !bridge.reason;
   show("temperature", Number.isFinite(bridge.temperature) ? bridge.temperature.toFixed(1) + " °C" : "—");
   for (const channel of ["casing", "winding"]) {
     const value = bridge[channel];
     el(channel + "-row").hidden = !value;
-    if (value) show(channel, value.peak + " / " + value.limit + " °C",
+    if (value) show(channel, value.peak.toFixed(1) + " / " + value.limit + " °C",
                     value.peak >= value.limit ? "bad" : value.peak >= value.warning ? "warn" : "");
+  }
+  el("thermometers").hidden = !bridge.motor_temperatures_c;
+  if (bridge.motor_temperatures_c && el("thermometers").open) {
+    const arm = ["shoulder pitch", "shoulder roll", "shoulder yaw", "elbow",
+                 "wrist roll", "wrist pitch", "wrist yaw"];
+    const joints = ["Waist yaw", "Waist roll", "Waist pitch",
+                    ...arm.map(label => "L. " + label), ...arm.map(label => "R. " + label)];
+    const rows = bridge.motor_temperatures_c.map((pair, index) => {
+      const row = document.createElement("tr");
+      const joint = document.createElement("th");
+      joint.textContent = String(12 + index) + " · " + joints[index];
+      row.append(joint);
+      pair.forEach((value, channel) => {
+        const cell = document.createElement("td");
+        const reading = channel === 0 ? bridge.casing : bridge.winding;
+        cell.textContent = value.toFixed(1);
+        cell.dataset.tone = value >= reading.limit ? "bad" : value >= reading.warning ? "warn" : "";
+        row.append(cell);
+      });
+      return row;
+    });
+    el("motors").replaceChildren(...rows);
   }
   el("thermal-block").hidden = !bridge.thermal_block;
   show("thermal-block", bridge.thermal_block || "");
-  show("contact", data.contact_kpa ? data.contact_kpa.map(v => v.toFixed(1)).join(" / ") + " kPa" : "—");
-  el("close-height").hidden = !Number.isFinite(data.close_target_mm);
+  const pads = bridge.contact_kpa || (data.phase === "moving" && data.contact_kpa);
+  show("contact", pads ? pads.map(v => v.toFixed(1)).join(" / ") + " kPa" : "—");
+  el("close-height").hidden = !showingMug || !Number.isFinite(data.close_target_mm);
   if (Number.isFinite(data.close_target_mm)) {
     const h = data.close_heights;
     const p = data.planned_heights;
@@ -411,24 +328,16 @@ function updateReadings(data) {
       " mm" : "") + (h ? " · From joints before closure · Wrist " + h.wrist_mm +
       " mm · Index base " + h.index_base_mm + " mm · Middle base " + h.middle_base_mm + " mm" : ""));
   }
-  show("step", data.step || (gpt ? data.phase === "complete" ? "Complete" : "MuJoCo" : data.duration_s ? "Planned duration" : "No motion plan"));
+  el("motion").hidden = !data.running || !(data.step || data.duration_s);
+  show("step", data.step || (data.duration_s ? "Planned duration" : "No motion plan"));
   show("duration", data.duration_s ? data.duration_s.toFixed(1) + " s" : "");
-  el("progress").value = data.progress || 0;
+  if (Number.isFinite(data.progress)) el("progress").value = data.progress;
+  else el("progress").removeAttribute("value");
 
   const events = (data.events || []).slice(-6).reverse();
   const signature = JSON.stringify(events);
   if (lastEvents === signature) return;
   lastEvents = signature;
-  const objects = data.objects || [];
-  el("inventory").hidden = !objects.length;
-  el("objects").replaceChildren(...objects.map(obj => {
-    const item = document.createElement("li");
-    const pixel = document.createElement("span");
-    pixel.className = "numeric";
-    pixel.textContent = `${obj.u}, ${obj.v} px · ${obj.confidence}%`;
-    item.append(document.createTextNode(obj.label), pixel);
-    return item;
-  }));
   el("events").replaceChildren(...events.map(entry => {
     const item = document.createElement("li");
     const time = document.createElement("time");
@@ -440,142 +349,165 @@ function updateReadings(data) {
 }
 
 function updateReview(data) {
-  const review = data.astra_review;
-  el("guide-notice").hidden = !data.guide_enabled || trialEnded.includes(data.phase);
+  const review = firstTask(data) ? data.astra_review : null;
+  el("guide-notice").hidden = !data.task_controls || !data.guide_enabled || afterMotion.includes(data.phase);
   show("guide-notice", data.guide_status ||
     "Astra checks a new image and joint readings during approach. If approval is missing, the trial stops before the fingers close.");
-  el("review-notice").hidden = !(data.pickup && data.review_enabled && data.mode === "execute") ||
-    trialEnded.includes(data.phase);
-  el("astra-review").hidden = !data.pickup || !review;
-  if (!data.pickup || !review) return;
+  el("review-notice").hidden = !(data.task_controls && data.review_enabled && data.mode === "execute") ||
+    afterMotion.includes(data.phase);
+  el("astra-review").hidden = !review;
+  if (!review) return;
   const [result, tone] = review.outcome === "lift_observed" ? ["Lift observed", "good"] :
     review.outcome === "no_lift" ? ["No lift observed", "bad"] : ["Uncertain", "warn"];
   show("review-result", result, tone);
   show("review-reason", review.reason || "");
 }
 
+function thinkingLabel(seconds) {
+  const minutes = String(Math.floor(seconds / 60)).padStart(2, "0");
+  const remainder = String(Math.floor(seconds % 60)).padStart(2, "0");
+  return "Thinking · " + minutes + ":" + remainder;
+}
+
+function updatePoses(data) {
+  const enabled = data.poses_enabled && !active && !data.running && !stopPhases.includes(data.phase);
+  el("pose-controls").hidden = !enabled;
+  if (!enabled) return;
+  const holding = data.pose_holding;
+  const moving = data.pose_lease && !holding && data.phase === "moving";
+  const pose = {rest: "Rest", initial: "Initial", other: "Other"}[data.bridge.right_pose];
+  const label = moving ? "Moving" : holding && pose ? "Holding · " + pose : pose || "Unavailable";
+  show("pose-status", label, moving || holding || data.bridge.right_pose === "other" ? "warn" : pose ? "good" : "");
+  el("pose-motion").hidden = !moving;
+  if (moving) {
+    const progress = data.progress || 0;
+    show("pose-step", data.step || "Moving both arms");
+    el("pose-progress").value = progress;
+    show("pose-percent", Math.round(progress * 100) + "%");
+  }
+  const supervise = "Keep this tab open. Escape requests a stop when the console has focus.";
+  let note = "Both hands pass beside the pelvis. The controller holds the arms in position. " + supervise;
+  if (data.pose_lease && poseSession?.challenge !== data.pose_lease) {
+    note = "This tab cannot supervise the current movement. Check the robot and the stop locally.";
+  } else if (moving || holding) {
+    note = (holding && data.pose_block ? data.pose_block + " " : "") + supervise;
+  } else if (data.pose_block) {
+    note = data.pose_block;
+  }
+  show("pose-note", note);
+}
+
 function updateTask(data) {
-  const [mode, tone, source] = modes[data.mode];
+  const [mode, tone] = modes[data.mode];
   const limits = data.control_limits;
   [measuredTable.min, measuredTable.max] = limits.measured_height_mm;
-  const pose = data.mode === "pose";
-  const pickup = data.pickup;
-  const simulated = simPickup(data);
-  const poseSession = data.poses_enabled;
   document.body.dataset.mode = data.mode;
-  document.body.toggleAttribute("data-sim-pickup", !!simulated);
-  document.body.toggleAttribute("data-pickup", !!pickup);
-  updateReview(data);
-  const gpt = data.mode === "gpt";
-  const stage = data.current_stage;
-  show("task-kind", gpt ? "MuJoCo · GPT-6.3" : pose ? "Jetson · Both arms" : "Stage 01 · Right hand");
-  show("task-name", gpt ? (stage ? data.tasks[stage - 1] : "Simulate coffee making") :
-    pose ? "Robot poses" : "Pick up the mug");
-  el("locate").hidden = pose || gpt;
-  el("run-gpt").hidden = !gpt;
-  el("pose-controls").hidden = simulated || (!poseSession && !pickup && data.mode !== "shadow");
-  el("initial-pose").hidden = el("rest-pose").hidden = !!data.coffee_console;
-  el("pose-check").hidden = !poseSession || !(pickup ? data.pose_challenge : ["idle", "reported"].includes(data.phase));
-  show("pose-note", pickup ? data.pose_block || "The Jetson moves both arms, hands and waist. Closing the page will not stop motion."
-    : pose ? data.pose_block || "Rest lowers both arms and keeps the hands closed. Check clearance first."
-    : "This session is read-only. Physical pose commands are unavailable.");
-  if (simulated) {
-    show("mode", data.mode === "execute" ? "MuJoCo · Simulated pickup" : "MuJoCo · Planning only", "good");
+  const task = data.tasks.find(t => t.id === data.current);
+  const enabled = data.tasks.filter(t => t.status !== "skipped");
+  const completed = enabled.length && enabled.every(t => ["passed", "observed"].includes(t.status));
+  show("task-kind", task ? "Task " + String(task.number).padStart(2, "0") : "Coffee workflow");
+  show("task-name", task?.title || (completed ? "Sequence complete" : "Task overview"));
+  const holding = data.holding || (data.running && data.pose_holding);
+  const activeLabel = data.phase === "moving" ? "Active control" : "Active hold";
+  show("mode", data.backend.toUpperCase() + " · " + (holding ? activeLabel : mode),
+       holding ? "warn" : tone);
+  el("hold-notice").hidden = !holding;
+  if (holding) {
+    const owner = data.holding ? active && active.challenge === data.challenge :
+      poseSession && poseSession.challenge === data.pose_lease;
+    show("hold-owner", owner ? "Continue supervising and keep this tab open." :
+      "This tab cannot supervise the hold. Check the robot and stop circuit locally.");
+  }
+  if (Number.isFinite(data.decision_s)) {
+    show("phase", thinkingLabel(data.decision_s), "thinking");
   } else {
-    show("mode", mode, tone);
-  }
-  show("source", pickup ? "Locate sends one " + (simulated ? "simulated" : "real") +
-    " head image to GPT-6.3 Astra. Planning sends a fresh image for localization and again with rim coordinates, joint, IMU and pressure data. The limit is " + limits.max_observations + (limits.max_observations === 1 ? " observation." : " observations.") : source);
-  el("plan-pickup").hidden = el("pickup-status").hidden = !pickup;
-  if (pickup) {
-    const issues = [...(data.bridge.start_issues || []), ...(data.planning_issues || [])];
-    if (!data.bridge.ok) issues.unshift(simulated ? "Waiting for simulation feedback" : "Waiting for robot feedback");
-    if (!data.camera.ok) issues.unshift("Waiting for a live head image");
-    el("pickup-status").hidden = data.phase === "moving" || trialEnded.includes(data.phase);
-    const observation = data.observation_count > 1 ? "Observation " + data.observation_count + " of " + limits.max_observations + " · " : "";
-    show("pickup-status", observation + (issues.length ? "Planning unavailable. " + issues.join(" · ") :
-      data.skills ? "Astra · " + data.skills.join(" → ") :
-      "Planning sends no motor commands."),
-      issues.length ? "warn" : "");
-  }
-  show("phase", data.phase[0].toUpperCase() + data.phase.slice(1),
-       ({ complete: "good", ready: "good", preview: "good", finished: "good", error: "bad",
-          stopped: "bad", moving: "warn", rejected: "bad", unconfirmed: "bad",
-          reported: "warn" })[data.phase] || "");
-  if (["shadow", "execute", "pose_plan"].includes(data.mode) && Number.isFinite(data.decision_s)) {
-    show("phase", (data.phase === "reviewing" ? "Astra review · " : "Awaiting GPT · ") +
-      data.decision_s.toFixed(1) + " s", "warn");
+    show("phase", data.phase[0].toUpperCase() + data.phase.slice(1), tones[data.phase] || "");
   }
   show("message", data.message);
-  show("locate-label", data.phase === "locating" ? "Locating…" :
-       data.phase === "planning" ? "Planning…" : data.target ? "Locate mug again" : "Locate mug");
-  el("scene").hidden = pickup || data.mode !== "shadow";
-  show("scene", data.phase === "inspecting" ? "Inspecting…" : "Inspect scene");
-  el("controls").hidden = !pickup && data.mode !== "execute";
-  el("table-check").hidden = !(data.level_table && data.mode === "execute");
-  show("table-label", (simulated ? "Simulated" : "Measured") + " tabletop minus pelvis height (mm)");
-  el("real-confirmation").hidden = simulated;
-  el("sim-confirmation").hidden = !simulated;
-  el("confirm").parentElement.hidden = data.mode !== "execute";
-  el("pickup-help").hidden = data.mode !== "execute" && !pickup;
-  if (pickup && trialEnded.includes(data.phase)) {
-    el("pickup-help").hidden = true;
-  } else if (pickup && data.pickup_blocks?.length) {
-    show("pickup-help", data.pickup_blocks.join(" · "), "warn");
-  } else if (pickup && data.mode === "execute" && data.phase === "preview" && data.skills?.length) {
-    show("pickup-help", "No executable path. " + data.message, "warn");
-  } else if (pickup && data.mode === "execute" && ["idle", "preview", "reported"].includes(data.phase)) {
-    show("pickup-help", "Select Plan pickup with GPT-6.3. The confirmation becomes available when the plan is Ready.");
-  } else if (simulated) {
-    show("pickup-help", "Keep this window in focus during the simulated pickup. Stop simulation or Escape ends the trial.");
-  } else {
-    show("pickup-help", "One click starts the pickup. Stay here and supervise. Stop robot or Escape requests a stop. Use the physical stop for emergencies.");
+  const sensors = data.instruments;
+  el("bench-readings").hidden = !sensors || !data.running;
+  if (sensors) {
+    const heater = sensors.heating ? "Heating" : sensors.boiled ? "Cutoff reached" : "Heater off";
+    show("bench-readings", heater + " · " + sensors.temperature_c.toFixed(1) + " °C" +
+      " · " + Math.round(sensors.received_ml) + " mL in mug");
   }
-  const simulation = gpt || data.coffee_console;
-  el("stop").hidden = !poseSession && data.mode !== "execute" && !(simulation && data.simulation?.running);
-  show("stop-label", simulation || simulated ? "Stop simulation" : "Stop robot");
+  const motionEnabled = data.stop_pending || data.poses_enabled || data.mode === "execute" ||
+    data.pose_lease || data.holding || active || poseSession;
+  el("stop").hidden = !motionEnabled && !data.running && !data.current;
+  show("stop-label", motionEnabled ? "Stop robot" : "Stop workflow");
+  updatePoses(data);
+  updateReview(data);
+
+  // One action authorizes the selected sequence. Its scope comes from the session.
+  el("controls").hidden = !!data.running || !data.current || stopPhases.includes(data.phase);
+  el("table-check").hidden = !requiresHeight(data);
+  const source = data.mode === "execute" ?
+    "Run the enabled tasks in order. Motion starts automatically after planning. Keep this tab open." :
+    "Check a checkpoint or preview the first pickup plan. Task motion is disabled.";
+  show("source", [source, data.sequence_notice, "Astra may receive head images and robot feedback."]
+    .filter(Boolean).join(" "));
+  const block = data.init_block || (data.mode === "execute" && firstTask(data) &&
+    data.bridge.right_pose === "rest" ? "Move to the initial pose before starting the sequence." : "");
+  show("init-block", block);
+  el("init-block").hidden = !block;
+}
+
+// The orange seed belongs to the upper filter rim. The cyan axis runs
+// through the desired mug rim center to the center of the support below.
+function drawPlacement(p, moving) {
+  context.save();
+  const stroke = color => {
+    context.lineWidth = 4;
+    context.strokeStyle = "#0c2438";
+    context.stroke();
+    context.lineWidth = 2;
+    context.strokeStyle = color;
+    context.stroke();
+  };
+  const cyan = "#56e5ff";
+  context.setLineDash([3, 5]);
+  context.beginPath();
+  context.moveTo(...p.filter_uv);
+  context.lineTo(...p.base_uv);
+  stroke(cyan);
+  context.setLineDash([]);
+  context.beginPath();
+  context.arc(...p.base_uv, 4, 0, Math.PI * 2);
+  stroke(cyan);
+  const [u, v] = p.astra_uv;
+  context.beginPath();
+  context.moveTo(u, v - 7);
+  context.lineTo(u + 7, v);
+  context.lineTo(u, v + 7);
+  context.lineTo(u - 7, v);
+  context.closePath();
+  stroke("#ffb454");
+  const [x, y] = p.target_uv;
+  context.beginPath();
+  context.arc(x, y, 11, 0, Math.PI * 2);
+  context.moveTo(x - 17, y);
+  context.lineTo(x + 17, y);
+  context.moveTo(x, y - 17);
+  context.lineTo(x, y + 17);
+  stroke(cyan);
+  if (p.mug_uv && !moving) {
+    context.beginPath();
+    context.arc(...p.mug_uv, 3.5, 0, Math.PI * 2);
+    context.fillStyle = "#70ffac";
+    context.fill();
+    context.strokeStyle = "#0c2438";
+    context.stroke();
+  }
+  context.restore();
 }
 
 // Draw in sensor pixels. CSS scales the image and marker together.
 function drawFrame(bitmap) {
   context.drawImage(bitmap, 0, 0);
-  const guide = state?.camera?.mug_guide;
-  if (["shadow", "pose_plan", "execute"].includes(state?.mode) && guide?.length && !state.objects?.length) {
-    context.save();
-    context.beginPath();
-    context.rect(0, 60, 640, 360);
-    context.clip();
-    context.beginPath();
-    guide.forEach(([x, y], i) => i ? context.lineTo(x, y) : context.moveTo(x, y));
-    context.closePath();
-    context.lineWidth = 4;
-    context.strokeStyle = "#122631";
-    context.stroke();
-    context.setLineDash([8, 4]);
-    context.lineWidth = 2;
-    context.strokeStyle = "#ffdf65";
-    context.stroke();
-    context.restore();
-  }
-  if (state?.mode === "shadow" && state.phase === "preview" && state.objects?.length) {
-    context.save();
-    context.font = "bold 12px system-ui";
-    context.textAlign = "center";
-    context.textBaseline = "middle";
-    state.objects.forEach(({u, v}, index) => {
-      context.fillStyle = "#06362e";
-      context.strokeStyle = "#58ffce";
-      context.lineWidth = 2;
-      context.beginPath();
-      context.arc(u, v, 10, 0, 2 * Math.PI);
-      context.fill();
-      context.stroke();
-      context.fillStyle = "white";
-      context.fillText(String(index + 1), u, v);
-    });
-    context.restore();
-  }
-  if (!state?.target || ["moving", "locating", ...trialEnded].includes(state.phase)) return;
+  if (displayedView !== "rgb") return;
+  const placement = state && placementView(state);
+  if (placement) return drawPlacement(placement, state.phase === "moving");
+  if (!state || !firstTask(state) || !state.target?.uv || ["moving", "locating", ...afterMotion].includes(state.phase)) return;
   const [x, y] = state.target.uv;
   context.save();
   context.translate(x, y);
@@ -600,225 +532,213 @@ function drawFrame(bitmap) {
 }
 
 const currentState = () => !!state && now() - stateAt < state.control_limits.state_age_ms;
-const live = () => currentState() && state.camera.ok && now() - frameAt < state.control_limits.frame_age_ms && !document.hidden;
-const healthy = () => live() && state.mode === "execute" && state.bridge.ok &&
-  state.bridge.ready && state.bridge.panic === false && document.hasFocus();
+const live = () => currentState() && state.camera.ok && now() - frameAt < state.control_limits.frame_age_ms;
+const healthy = () => live() && state.bridge.ok && state.bridge.ready &&
+  state.bridge.panic === false;
 const measuredTable = el("table-measured");
-const heightMatches = () => !state?.level_table ||
-  Math.abs(measuredTable.valueAsNumber - state?.target?.table_offset_mm) <= state.control_limits.height_agreement_mm;
-const ready = () => !locating && healthy() && heightMatches() && state.phase === "ready" &&
-  state.challenge && state.challenge !== usedChallenge && !state.pickup_blocks?.length;
-const poseToken = data => data?.pickup ? data.pose_challenge : data?.challenge;
-const poseReady = () => live() && state.poses_enabled && !active && !locating &&
-  ["idle", "reported", "preview"].includes(state.phase) &&
-  state.bridge.ok && state.bridge.ready && state.bridge.panic === false &&
-  poseToken(state) && poseToken(state) !== usedChallenge && document.hasFocus();
+const heightEntered = () => Number.isFinite(measuredTable.valueAsNumber) && measuredTable.validity.valid;
+// Only the initiating page owns each lease. Never recover it from a snapshot.
+const ownsHold = () => !state.pose_lease ? !poseSession :
+  state.pose_holding && poseSession?.challenge === state.pose_lease;
+// Focus is required to issue a new action, never to continue an accepted one.
+const available = () => live() && !document.hidden && document.hasFocus() && stateAt >= actionAt && !stopRequested &&
+  !pending && !active && !state.running && ownsHold();
+const canInit = () => available() && state.current && state.init_token &&
+  state.init_token !== usedInit && !state.init_block && !stopPhases.includes(state.phase) &&
+  (state.mode !== "execute" || (healthy() && (!firstTask(state) || state.bridge.right_pose === "initial"))) &&
+  (!requiresHeight(state) || heightEntered());
+const poseReady = () => available() && healthy() && state.poses_enabled &&
+  idlePhases.includes(state.phase) && state.pose_challenge && state.pose_challenge !== usedPose;
 
 function refresh() {
   const fresh = currentState();
   const connected = live();
-  if (active && fresh && trialEnded.includes(state.phase)) clearSession();
-  if (active && (!healthy() || !["ready", "moving"].includes(state.phase) ||
-                 state.challenge !== active.challenge)) stopMotion();
+  // A poll already in flight at dispatch can still report the previous state.
+  // Continue supervising during that interval, enforcing ownership on fresh polls.
+  const ownsTasks = active && fresh && state.running && state.mode === "execute" &&
+    state.challenge === active.challenge;
+  if (poseSession) {
+    const lease = fresh && state.pose_lease;
+    if (fresh && !lease && (ownsTasks || stopPhases.includes(state.phase))) {
+      clearPose();
+    } else if (!healthy() || (lease && lease !== poseSession.challenge) ||
+               (poseSession.observed && !lease)) {
+      stopMotion();
+    } else if (lease) {
+      poseSession.observed = true;
+    }
+  }
+  // Planning, servo holds and task boundaries all renew the same heartbeat.
+  if (active && fresh && stateAt >= active.acceptedAt && !ownsTasks) {
+    if (!state.running && !state.holding && !state.challenge && stopPhases.includes(state.phase)) {
+      clearSession();
+    } else {
+      stopMotion();
+    }
+  }
+  if (active && !healthy()) stopMotion();
   if (!fresh && state) {
-    const simulated = simPickup(state);
     state = null;
+    el("hold-notice").hidden = true;
+    show("mode", "Disconnected", "bad");
     show("phase", "Disconnected", "bad");
-    show("message", simulated ? "Simulation data unavailable. Check the local console." :
-      "Station data unavailable. Check the robot and the physical stop.");
+    show("message", "Station data unavailable. Check the robot and the physical stop.");
     for (const id of ["pixel", "confidence", "position", "bridge", "panic", "temperature", "contact", "step"]) {
       show(id, "—");
     }
     el("reason").hidden = true;
     el("start-row").hidden = el("start-details").hidden = el("tilt-row").hidden = true;
-    el("rim-fit").hidden = el("depth-check").hidden = el("pickup-status").hidden = true;
+    el("rim-fit").hidden = el("depth-check").hidden = true;
     el("astra-review").hidden = el("shoulder-row").hidden = el("finger-row").hidden = true;
     el("casing-row").hidden = el("winding-row").hidden = el("thermal-block").hidden = true;
-    el("sim-result").hidden = true;
-    el("planning-issues").hidden = el("inventory").hidden = true;
+    el("planning-issues").hidden = el("close-height").hidden = true;
+    el("tasks").hidden = el("recording").hidden = true;
+    el("controls").hidden = el("pose-controls").hidden = true;
     lastEvents = "";
-    show("sensor", "");
     el("progress").value = 0;
     show("duration", "");
   }
   if (!connected && !canvas.hidden) context.clearRect(0, 0, canvas.width, canvas.height);
   canvas.hidden = !connected;
   el("offline").hidden = connected;
+  updateCamera(connected);
   if (!connected) {
     show("camera-message", !fresh ? "Waiting for station data" :
          state.camera.error || cameraError || "Waiting for a fresh image");
   }
-  if (connected && state.mode === "gpt") {
-    const waiting = state.phase === "deciding";
-    show("feed", waiting ? "Awaiting GPT" : state.target ? "Simulated" : "Preview",
-         waiting ? "warn" : "good");
-    const elapsed = waiting ? state.decision_s : state.sim_time_s;
-    show("age", Number.isFinite(elapsed) ? elapsed.toFixed(1) + " s" : "");
-  } else {
-    show("feed", connected ? (state.mode === "demo" ? "Replay" : simPickup(state) ? "Simulated" : "Live") : "Offline",
-         connected ? "good" : "bad");
-    show("age", connected && Number.isFinite(state.camera.age_ms) ?
-         state.camera.age_ms + " ms" : "");
+  show("feed", connected ? "Live" : "Offline", connected ? "good" : "bad");
+  const ageLabel = displayedView === "front" ? "Head " : "";
+  show("age", connected && Number.isFinite(state.camera.age_ms) ?
+    ageLabel + state.camera.age_ms + " ms" : "");
+  const canMove = poseReady();
+  el("rest-pose").disabled = !canMove || state.bridge.right_pose !== "initial";
+  el("initial-pose").disabled = !canMove || state.bridge.right_pose !== "rest";
+  measuredTable.disabled = !connected || pending || !!active || !!state.running;
+  if (fresh && requiresHeight(state)) {
+    const [min, max] = state.control_limits.measured_height_mm;
+    show("table-match", "Measure both heights from the floor. Enter their difference (" + min +
+      " to " + max + " mm). The depth estimate must agree within " +
+      state.control_limits.height_agreement_mm + " mm.", heightEntered() ? "" : "warn");
   }
-  const locked = !fresh || !!active || ["moving", "latching", "checking", "reviewing"].includes(state.phase);
-  if (locked && selectedStage) closePreview();
-  const simBusy = simulationPending || !!state?.simulation?.running;
-  const coffeeLocked = locked || simBusy || locating || locateBlocked.includes(state?.phase);
-  for (const item of taskList.children) {
-    item.disabled = state?.coffee_console ? coffeeLocked : locked || (state?.mode === "gpt" && simBusy);
-  }
-  el("coffee-initial").disabled = el("coffee-rest").disabled = !state?.coffee_console || coffeeLocked;
-  el("coffee-stop").disabled = !state?.coffee_console || !state?.simulation?.running;
-  for (const mode of ["demo", "gpt"]) {
-    el(mode + "-mode").disabled = locked || simBusy || locating || state?.phase === "locating" || state?.mode === mode;
-  }
-  el("run-gpt").disabled = locked || simBusy || state?.mode !== "gpt";
-  el("simulate").disabled = locked || simBusy || locating || locateBlocked.includes(state.phase);
-  const pickupBlocked = state?.mode === "execute" && state.planning_issues?.length > 0;
-  el("locate").disabled = !connected || locating || !!active || simBusy || pickupBlocked ||
-    (state?.pickup && ["error", "unconfirmed", "rejected"].includes(state.phase)) ||
-    locateBlocked.includes(state.phase);
-  el("scene").disabled = el("locate").disabled;
-  el("plan-pickup").disabled = !state?.pickup || el("locate").disabled ||
-    state.bridge.right_pose !== "initial" || state.bridge.start_issues?.length !== 0 ||
-    state.planning_issues?.length > 0;
-  const check = el("pose-confirm");
-  check.disabled = !poseReady();
-  if (check.disabled) check.checked = false;
-  el("rest-pose").disabled = check.disabled || !check.checked || (state?.pickup && state.bridge.right_pose !== "initial");
-  el("initial-pose").disabled = check.disabled || !check.checked || (state?.pickup && state.bridge.right_pose !== "rest");
-  measuredTable.disabled = !connected || !!active || trialEnded.includes(state?.phase);
-  if (state?.level_table && state.mode === "execute") {
-    const z = state.target?.table_offset_mm;
-    const tolerance = state.control_limits.height_agreement_mm;
-    const delta = Math.abs(measuredTable.valueAsNumber - z);
-    const guidance = simPickup(state) ? "Enter the simulated bench height relative to the pelvis (+58 mm in the default scene). " :
-      "Measure both heights from the floor in the initial pose. Enter their vertical difference independently of the local Z estimate. ";
-    show("table-match", guidance +
-         (Number.isFinite(z) ? "Estimated vertical difference " + z.toFixed(1) +
-           " mm. " + (Number.isFinite(delta) ? "Discrepancy " + delta.toFixed(1) + " mm (limit " + tolerance + " mm)." :
-           "Agreement within " + tolerance + " mm required.") :
-           "Positive when the table is higher."), heightMatches() ? "" : "warn");
-  }
-  confirmBox.disabled = !ready() || !!active;
-  if (confirmBox.disabled && !active) confirmBox.checked = false;
-  button.disabled = !!active || !(ready() && confirmBox.checked);
-  const simulated = document.body.hasAttribute("data-sim-pickup");
-  show("start-pickup", active ? "Pickup running…" :
-       state?.pickup && state.mode !== "execute" ? (simulated ? "Simulated pickup disabled" : "Physical pickup disabled") :
-       simulated ? "Start simulated pickup" : "Start pickup");
+  button.disabled = !canInit();
 }
 
 function clearSession() {
-  if (active) clearInterval(active.timer);
   active = null;
-  confirmBox.checked = false;
   button.disabled = true;
 }
 
+function clearPose() {
+  poseSession = null;
+}
+
 function stopMotion(force = false) {
-  if (!active && !force) return;
-  if (document.body.hasAttribute("data-coffee")) return stopCoffee();
-  if (document.body.dataset.mode === "gpt") {
-    api("cancel-simulation", {}).catch(err => alertOperator(err.message));
-    return;
-  }
+  if (!active && !poseSession && !force) return;
+  stopRequested = true;
   clearSession();
-  const warning = document.body.hasAttribute("data-sim-pickup") ?
-    "Simulation stop not confirmed. " : "Stop not confirmed. Use the physical stop. ";
+  clearPose();
+  const warning = "Stop not confirmed. Use the physical stop. ";
   api("stop", {}).catch(err => alertOperator(warning + err.message));
 }
 
-// A single confirmed click starts a supervised trial. A heartbeat can only
-// renew that trial while the page is focused and telemetry remains healthy.
+// Only an acknowledged request can start renewing its own lease. Keep the
+// posture heartbeat running until the task servo takes over the arm stream.
+function heartbeat(session, endpoint) {
+  if (!healthy()) return stopMotion();
+  api(endpoint, {challenge: session.challenge}, state.control_limits.request_timeout_ms)
+    .catch(err => {
+      if (session !== active && session !== poseSession) return;
+      stopMotion();
+      alertOperator(err.message);
+    });
+}
+
 button.addEventListener("click", async () => {
-  if (button.disabled || active || !ready() || !confirmBox.checked) return;
-  usedChallenge = state.challenge;
-  const session = {challenge: usedChallenge};
+  if (button.disabled || !canInit()) return;
+  const challenge = state.init_token;
+  const payload = {challenge};
+  if (requiresHeight(state)) payload.measured_mm = measuredTable.valueAsNumber;
+  const session = state.mode === "execute" ? {challenge, acceptedAt: Infinity} : null;
+  usedInit = challenge;
+  pending = true;
   active = session;
   alertOperator("");
   refresh();
-  const fail = err => {
-    if (active !== session) return;
-    stopMotion();
-    alertOperator(err.message);
-  };
   try {
-    const payload = {challenge: session.challenge};
-    if (state.level_table) payload.measured_mm = measuredTable.valueAsNumber;
-    await api("start", payload, state.control_limits.request_timeout_ms);
-    if (active !== session) return;
-    const beat = () => {
-      if (!healthy()) return stopMotion();
-      api("heartbeat", {challenge: session.challenge}, state.control_limits.request_timeout_ms).catch(fail);
-    };
-    session.timer = setInterval(beat, 100);
-    beat();
+    await api("init-tasks", payload, state.control_limits.request_timeout_ms);
+    if (session && active === session) {
+      session.acceptedAt = now();
+      heartbeat(session, "heartbeat");
+    }
   } catch (err) {
-    fail(err);
-  }
-});
-
-for (const event of ["blur", "pagehide", "resize"]) {
-  window.addEventListener(event, () => stopMotion());
-}
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden) {
-    stopMotion();
-    frameAt = stateAt = -Infinity;
+    if (active !== session || stopRequested) return;
+    if (err.declined) {
+      // A rejected command never started a sequence. Keep any pose hold.
+      clearSession();
+      usedInit = null;
+    } else if (session || poseSession) {
+      stopMotion();
+    }
+    alertOperator(err.message);
+  } finally {
+    actionAt = now();
+    pending = false;
     refresh();
   }
 });
+
+window.addEventListener("pagehide", () => stopMotion());
+document.addEventListener("freeze", () => stopMotion());
+window.addEventListener("focus", refresh);
 el("stop").addEventListener("pointerdown", () => stopMotion(true));
 el("stop").addEventListener("click", event => { if (!event.detail) stopMotion(true); });
 window.addEventListener("keydown", event => {
   if (event.key === "Escape" && !el("stop").hidden && !event.repeat) stopMotion(true);
 });
-confirmBox.addEventListener("change", refresh);
-measuredTable.addEventListener("input", () => { confirmBox.checked = false; refresh(); });
-el("pose-confirm").addEventListener("change", refresh);
+measuredTable.addEventListener("input", refresh);
 async function requestPose(path) {
-  if (!poseReady() || !el("pose-confirm").checked) return;
-  usedChallenge = poseToken(state);
-  refresh();
+  if (!poseReady() || el(path).disabled) return;
+  const challenge = state.pose_challenge;
+  const first = !poseSession;
+  // Each click uses a fresh command token. The hold retains the first lease.
+  if (first) poseSession = {challenge, observed: false, acceptedAt: Infinity};
+  const session = poseSession;
+  usedPose = challenge;
+  pending = true;
   alertOperator("");
+  refresh();
   try {
-    await api(path, { challenge: usedChallenge });
+    await api(path, {challenge}, state.control_limits.request_timeout_ms);
+    if (first && poseSession === session) {
+      session.acceptedAt = now();
+      heartbeat(session, "pose-heartbeat");
+    }
   } catch (err) {
-    alertOperator("Check the robot and panel before any further action. " + err.message);
+    if (poseSession !== session) return;
+    if (!err.declined) stopMotion();
+    else if (first) clearPose();
+    alertOperator(err.message);
+  } finally {
+    actionAt = now();
+    pending = false;
+    refresh();
   }
 }
 for (const path of ["initial-pose", "rest-pose"]) {
   el(path).addEventListener("click", () => requestPose(path));
 }
-async function observe(action) {
-  if (active || locating || !live() || locateBlocked.includes(state.phase)) return;
-  locating = true;
-  confirmBox.checked = false;
-  alertOperator("");
-  refresh();
-  try {
-    await api(action, {});
-  } catch (err) {
-    alertOperator(err.message);
-  } finally {
-    locating = false;
-    refresh();
-  }
-}
-el("locate").addEventListener("click", () => observe("locate"));
-el("plan-pickup").addEventListener("click", () => observe("plan-pickup"));
-el("scene").addEventListener("click", () => observe("scene"));
 
+let pollingState = false;
 async function pollState() {
   const started = now();
+  const interval = poseSession || active || [...planningPhases, "moving", "reviewing"].includes(state?.phase) ? 100 : 250;
+  if (pollingState || started - stateAt < interval) return;
+  pollingState = true;
   try {
     const response = await api("state");
     const data = await response.json();
-    if (data.bridge?.right_pose !== "initial") measuredTable.value = "";
-    if (state?.challenge !== data.challenge || poseToken(state) !== poseToken(data)) {
-      confirmBox.checked = false;
-      el("pose-confirm").checked = false;
+    if (state?.bridge?.right_pose === "initial" && data.bridge?.right_pose !== "initial") {
+      measuredTable.value = "";
     }
     updateTask(data);
     updateTasks(data);
@@ -829,25 +749,30 @@ async function pollState() {
     stopMotion();
     stateAt = -Infinity;
     refresh();
-    show("phase", "Disconnected", "bad");
-    show("message", err.message);
+    show("phase", stopRequested ? "Stop requested" : "Disconnected", "bad");
+    show("message", stopRequested ?
+      "Connection closed after the stop request. Check the stop latch locally." : err.message);
+  } finally {
+    pollingState = false;
   }
   refresh();
-  const interval = state?.coffee_console && state.simulation?.running ? 40 :
-    state?.simulation?.running || ["locating", "inspecting", "moving"].includes(state?.phase)
-    ? 100 : 250;
-  setTimeout(pollState, Math.max(30, interval - (now() - started)));
+  // Renew only after a fresh state response and the frame and ownership
+  // checks in refresh(). A late response cannot adopt another tab's lease.
+  if (poseSession && stateAt >= poseSession.acceptedAt) heartbeat(poseSession, "pose-heartbeat");
+  if (active && stateAt >= active.acceptedAt) heartbeat(active, "heartbeat");
 }
 
 async function pollCamera() {
+  pollState();
   const started = now();
   try {
-    const response = await api("frame.jpg");
+    const response = await api(views[selectedView].path);
     const bitmap = await createImageBitmap(await response.blob());
     try {
       if (bitmap.width !== canvas.width || bitmap.height !== canvas.height) {
         throw new Error("Unexpected image size");
       }
+      displayedView = response.headers.get("X-Camera-View") || "rgb";
       drawFrame(bitmap);
     } finally {
       bitmap.close();
@@ -860,13 +785,13 @@ async function pollCamera() {
     cameraError = err.message;
   }
   refresh();
-  const streaming = ["shadow", "execute", "pose", "pose_plan"].includes(state?.mode);
-  const interval = streaming || (state?.mode === "gpt" && state.phase === "simulating") ? 40 : 100;
-  setTimeout(pollCamera, Math.max(20, (cameraError ? 450 : interval) - (now() - started)));
+  // The server paces frames. Background tabs can throttle JavaScript timers
+  // beyond the lease deadline, so use actual frame arrivals to keep polling.
+  if (cameraError) setTimeout(pollCamera, 450);
+  else pollCamera();
 }
 
 if (token) {
-  pollState();
   pollCamera();
   setInterval(refresh, 80);
 } else {

@@ -1,11 +1,13 @@
-"""I2CA G1 v3 JSON/ZMQ transport for a right-handed mug trial.
+"""I2CA G1 v3 JSON/ZMQ transport for bilateral posture and a right-handed mug trial.
 
 Wire format: UnifoLM-WLA-Prometheus/lerobot-ext/robo_g1/{teste_cotovelo,
 dex3_g1_server_v3_panico}.py and wla/{roda_wla_real,tato_dex3}.py.
 No leg, walking, left hand, gain override or remote rearm interface.
 """
 
-from threading import Condition, Event, Thread
+import http.client
+import json
+from threading import Condition, Event, Thread, current_thread
 from time import monotonic, time
 
 import numpy as np
@@ -19,11 +21,19 @@ from robot_signals import (
     ARM_KP,
     HAND_KD,
     HAND_KP,
-    State,
+    THERMAL_POLL_S,
     bounded_gravity,
+    bounded_pose,
     bounded_targets,
+    check_armable,
+    check_control,
+    check_pose_control,
+    check_streams,
+    fresh_panic,
     hand_bounds,
+    sensed_state,
 )
+from robot_signals import State as State
 from robot_signals import contact_kpa as contact_kpa
 from robot_signals import finite_array as _array
 
@@ -47,15 +57,11 @@ def __getattr__(name):
 
 def _fresh_panic(stamp):
     # A queued status cannot make the bridge ready or confirm a latched stop.
-    return -limits.telemetry.clock_lead_s <= time() - stamp < limits.telemetry.panic_age_s
+    return fresh_panic(time() - stamp)
 
 
 def _state(messages, now, thermal):
-    telemetry = limits.telemetry
-    ages = (telemetry.body_age_s, telemetry.hand_age_s, telemetry.mode_age_s, telemetry.panic_age_s)
-    for port, limit in zip(_INPUT_PORTS, ages, strict=True):
-        if port not in messages or now - messages[port][0] >= limit:
-            raise RuntimeError(f"Missing or stale bridge data on port {port}")
+    check_streams(((port, messages.get(port, (None,))[0]) for port in _INPUT_PORTS), now)
     body, hand, mode, panic = (messages[p][1] for p in _INPUT_PORTS)
     if not _fresh_panic(panic["t"]):
         raise RuntimeError("Stale panic status or Jetson clock offset")
@@ -69,23 +75,18 @@ def _state(messages, now, thermal):
         fingers = _array([m[key] for m in right], (7,))
         return np.concatenate((q[:22], np.zeros(7), q[22:], fingers[_HAND_ORDER]))
 
-    temperatures = _array([m["temperature"] for m in motors[12:29]], (17,))
-    block = thermal.block(temperatures, now) if thermal else "Motor temperatures unavailable."
-    machine = body["mode_machine"]
-    if type(machine) is not int or not 0 <= machine <= 255:
-        raise RuntimeError("Invalid G1 mode_machine")
-    return State(
+    return sensed_state(
+        now=now,
         q=joints("q"),
         dq=joints("dq"),
         mode=mode["robot_mode"],
-        mode_machine=machine,
+        mode_machine=body["mode_machine"],
         panic=panic["panico"] is not False,
         gpio_ok=panic["gpio"] == "ok" and panic["botao_ok"] is True,
         reason=str(panic["motivo"]),
         rpy=_array(body["imu_state"]["rpy"], (3,)),
-        temperature=float(temperatures.max()),
-        thermal=thermal if thermal and now < thermal.expires else None,
-        thermal_block=block,
+        averages=[m["temperature"] for m in motors[12:29]],
+        thermal=thermal,
         pressure=pressure,
         hand_time=messages[6002][0],
     )
@@ -95,28 +96,54 @@ def _motor(q=0.0, kp=0.0, kd=0.0, tau=0.0, mode=0):
     return dict(mode=mode, q=float(q), dq=0.0, kp=kp, kd=kd, tau=float(tau))
 
 
-def _commands(start, arm, fingers, gravity):
+def _body_command(start, arms, gravity):
     # The arm_sdk weight is slot 29. Do not acquire the legs or use rt/lowcmd.
     mc = [_motor() for _ in range(35)]
     mc[29]["q"] = 1.0
     for i, (kp, kd) in enumerate(((300, 3), (100, 4), (300, 3)), 12):
         mc[i] = _motor(start.q[i], kp, kd, mode=1)
-    # arm_sdk takes both arms. Hold the measured left pose with the panel's
-    # gains. Never target the nominal left preset or energize passive joint 20.
     tau = bounded_gravity(gravity)
     for i in range(15, 29):
         if i == 20:
             mc[i] = _motor(start.q[i], mode=1)
             continue
         j = (i - 15) % 7
-        q = start.q[i] if i < 22 else arm[j]
-        mc[i] = _motor(q, ARM_KP[j], ARM_KD[j], tau[i - 15], mode=1)
+        mc[i] = _motor(arms[i - 15], ARM_KP[j], ARM_KD[j], tau[i - 15], mode=1)
     body = dict(mode_pr=1, mode_machine=start.mode_machine, motor_cmd=mc)
+    return {"topic": "rt/arm_sdk", "data": body}
+
+
+def _commands(start, arm, fingers, gravity):
+    # The pickup stream always holds the measured left-arm pose.
+    body = _body_command(start, np.concatenate((start.q[15:22], arm)), gravity)
     hand = [_motor(q, HAND_KP, HAND_KD, mode=16 | i) for i, q in enumerate(fingers[_HAND_ORDER])]
-    return {"topic": "rt/arm_sdk", "data": body}, {
+    return body, {
         "topic": "rt/dex3/right/cmd",
         "data": {"motor_cmd": hand},
     }
+
+
+def _check_panel_idle(host):
+    """Reject conflicting panel control. The panel never receives a motion request."""
+    connection = http.client.HTTPConnection(host, 8095, timeout=limits.posture.preset_http_timeout_s)
+    try:
+        connection.request("GET", "/cintura.json")
+        response = connection.getresponse()
+        if response.status != 200:
+            raise RuntimeError(f"Jetson panel returned HTTP {response.status}")
+        payload = response.read(8193)
+        if len(payload) > 8192:
+            raise RuntimeError("Oversized Jetson response")
+        data = json.loads(payload)
+        if (not isinstance(data, dict) or type(data.get("rodando")) is not bool
+                or not isinstance(data.get("estado"), str)):
+            raise RuntimeError("Invalid Jetson pose status")
+        if data["rodando"]:
+            raise RuntimeError("A pose or waist routine is already running.")
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        raise RuntimeError("Could not verify Jetson pose status") from exc
+    finally:
+        connection.close()
 
 
 def _endpoint(host, port):
@@ -142,19 +169,20 @@ def _socket(host, port, kind):
 
 
 class Bridge:
-    """One trial. Use arm/send/close on one control thread. stop() is thread-safe.
+    """One trial. The pose and pickup owners use separate command sockets.
 
     The monitor owns its SUB and panic sockets, including the independent
     software watchdog. A lost network can still prevent a stop from reaching
     the bridge. Always have the physical emergency stop available.
     """
 
-    def __init__(self, host, *, writable=False, panic_only=False):
-        if writable and panic_only:
+    def __init__(self, host, *, writable=False, poses=False, panic_only=False):
+        if (writable or poses) and panic_only:
             raise ValueError("A stop-only session cannot stream arm targets")
         self.host = host
         self.writable = writable
-        self._can_stop = writable or panic_only
+        self._can_pose = writable or poses
+        self._can_stop = self._can_pose or panic_only
         self._panic_connected = False
         self._lock = Condition()
         self._closed = Event()
@@ -162,6 +190,8 @@ class Bridge:
         self._ack = Event()
         self._messages = {}
         self._start = None
+        self._pose_start = None
+        self._pose_socket = self._pose_owner = None
         self._fault = ""
         self._outputs = []
         self._thermal = None
@@ -189,7 +219,7 @@ class Bridge:
         # Requires _lock. A tripped session cannot be reused, even if the
         # operator subsequently rearms the bridge from a separate console.
         self._fault = self._fault or str(reason)
-        if self._start is not None:
+        if self._start is not None or self._pose_start is not None:
             self._stopped.set()
         self._lock.notify_all()
 
@@ -199,18 +229,11 @@ class Bridge:
         now = monotonic()
         state = _state(self._messages, now, self._thermal)
         if self._start is not None:
-            if now - self._last >= limits.bridge.command_silence_s:
-                raise RuntimeError("G1 command watchdog expired")
-            if not self._panic_connected:
-                raise RuntimeError("Lost panic channel")
-            if not state.ready or state.mode_machine != self._start.mode_machine:
-                raise RuntimeError(f"G1 interlock changed: {state.thermal_block or state.reason or state.mode}")
-            tracking = limits.bridge.right_arm_tracking_rad
-            if np.max(np.abs(state.q[_ARM] - self._arm)) > tracking:
-                raise RuntimeError(f"Right arm tracking error exceeds {tracking:g} rad")
-            left_drift = np.max(np.abs(state.q[15:22] - self._start.q[15:22]))
-            if left_drift > limits.motion.left_arm_drift_rad:
-                raise RuntimeError("Left arm moved during pickup")
+            check_control(state, self._start, self._arm, now - self._last, self._panic_connected)
+        elif self._pose_start is not None:
+            check_pose_control(
+                state, self._pose_start, self._pose_target, now - self._last, self._panic_connected
+            )
         return state
 
     def _watch_thermal(self):
@@ -223,7 +246,7 @@ class Bridge:
             with self._lock:
                 self._thermal = sample
                 self._lock.notify_all()
-            self._closed.wait(0.25)
+            self._closed.wait(THERMAL_POLL_S)
 
     def _watch(self):
         sockets = {}
@@ -265,7 +288,7 @@ class Bridge:
                     with self._lock:
                         if panic is not None:
                             self._panic_connected = bool(panic.poll(0, zmq.POLLOUT))
-                        if self._start is not None and not self._fault:
+                        if (self._start is not None or self._pose_start is not None) and not self._fault:
                             self._check()
                 except Exception as exc:
                     with self._lock:
@@ -296,6 +319,12 @@ class Bridge:
             return self._start is not None
 
     @property
+    def pose_active(self):
+        """A posture stream requires supervision until pickup takes over or stop is confirmed."""
+        with self._lock:
+            return self._pose_start is not None
+
+    @property
     def stop_connected(self):
         """The local stop socket is writable. Delivery still requires a live network."""
         with self._lock:
@@ -319,32 +348,88 @@ class Bridge:
                 try:
                     return self._check()
                 except Exception as exc:
-                    if self._start is not None:
+                    if self._start is not None or self._pose_start is not None:
                         self._trip(exc)
                     remaining = deadline - monotonic()
                     if self._fault or self._closed.is_set() or remaining <= 0:
                         raise RuntimeError(f"Cannot read G1 state: {exc}") from exc
                     self._lock.wait(remaining)
 
+    def _check_pose_access(self):
+        if not self._can_pose or self._start is not None or self._pose_start is not None:
+            raise RuntimeError("Read-only or already controlling arms")
+        if self._closed.is_set() or self._fault:
+            raise RuntimeError(self._fault or "Bridge closed")
+
+    def begin_pose(self):
+        """Acquire both arms on the pose thread. Recheck feedback after all blocking I/O."""
+        with self._lock:
+            self._check_pose_access()
+        sock = _socket(self.host, 6000, zmq.PUSH)
+        try:
+            if not sock.poll(int(1000 * limits.posture.preset_http_timeout_s), zmq.POLLOUT):
+                raise RuntimeError("Bridge posture socket is not connected")
+            _check_panel_idle(self.host)
+            with self._lock:
+                self._check_pose_access()
+                state = self.read()
+                check_armable(state)
+                measured = np.concatenate((state.q[15:22], state.q[_ARM]))
+                self._pose_target = bounded_pose(measured, measured, 0)
+                check_pose_control(state, state, self._pose_target, 0, self._panic_connected)
+                self._last = monotonic()
+                self._pose_start = state
+                self._pose_socket, self._pose_owner = sock, current_thread()
+                return self.read()
+        except BaseException:
+            sock.close()
+            raise
+
+    def send_pose(self, arms, *, gravity):
+        """One waist hold and two arm targets. Never address the fingers or legs."""
+        with self._lock:
+            if self._pose_owner is not current_thread():
+                raise RuntimeError("No posture command stream on this thread")
+            try:
+                state = self._check()
+                now = monotonic()
+                target = bounded_pose(arms, self._pose_target, now - self._last)
+                message = _body_command(self._pose_start, target, gravity)
+                self._pose_socket.send_json(message, zmq.NOBLOCK, allow_nan=False)
+                self._pose_target, self._last = target, now
+                return state
+            except Exception as exc:
+                self._trip(f"G1 posture command rejected: {exc}")
+                raise RuntimeError(self._fault) from exc
+
+    def release_pose(self):
+        """Close the pose thread's socket. The watchdog remains live through handoff."""
+        with self._lock:
+            if self._pose_socket is None:
+                return
+            if self._pose_owner is not current_thread():
+                raise RuntimeError("Only the posture owner may release its socket")
+            self._pose_socket.close()
+            self._pose_socket = self._pose_owner = None
+
     def arm(self):
         """Accept an independently rearmed, stationary bridge. Send nothing."""
         with self._lock:
             if not self.writable or self._start is not None:
                 raise RuntimeError("Read-only or already armed")
+            if self._pose_socket is not None:
+                raise RuntimeError("Posture control has not been released")
             state = self.read()
-            if (
-                not state.ready
-                or np.max(np.abs(state.dq[12:36])) > limits.posture.upper_body_speed_rad_s
-            ):
-                raise RuntimeError(
-                    "Need a stationary G1, loco, cool joints and a released GPIO stop"
-                )
+            check_armable(state)
             if not self._panic_connected or not all(s.poll(0, zmq.POLLOUT) for s in self._outputs):
                 raise RuntimeError("Bridge command sockets are not connected")
             self._arm = state.q[_ARM].copy()
             self._hand = state.q[_HAND].copy()
-            self._last = monotonic()
+            # Handing off a posture stream does not renew the command deadline.
+            if self._pose_start is None:
+                self._last = monotonic()
             self._start = state
+            self._pose_start = None
             return self.read()
 
     def send(self, arm, hand, *, gravity=None):
@@ -368,7 +453,7 @@ class Bridge:
                 raise RuntimeError(self._fault) from exc
 
     def request_stop(self):
-        """Immediately request the v3 latch, including during a Jetson pose."""
+        """Immediately request the v3 latch, including during a posture move."""
         with self._lock:
             if not self._can_stop or self._closed.is_set():
                 raise RuntimeError("No software stop channel. Use the physical stop.")
@@ -376,10 +461,14 @@ class Bridge:
             self._stopped.set()
 
     def stop(self):
-        """Latch the trial. True only on a positive live v3 panic status."""
+        """Await a live latch for a servo trial or an explicit stop request.
+
+        Keep the emergency channel alive until acknowledgement, without
+        issuing a stop on an idle session's close.
+        """
         with self._lock:
             self._trip("Stopped")
-            if self._start is None:
+            if not self._stopped.is_set():
                 return False
         return self._ack.wait(limits.bridge.stop_ack_s)
 

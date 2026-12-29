@@ -14,6 +14,7 @@ import pickup_primitives
 import real
 import real_config
 import real_motion
+import robot_io
 import workflow
 from cli_config import DEFAULT_FILE, DEFAULTS, load
 from real_thermal import Temperatures
@@ -32,11 +33,12 @@ def test_shipped_limits_cover_every_setting():
         "posture: {waist_rad: true}",
         "posture: {base_tilt_rad: .nan}",
         "posture: {initial_right_rad: [0.1]}",
-        "workspace: {mug_x_m: [0.32, 0.31]}",
+        "workspace: {table_z_m: [0.02, -0.1]}",
         "contact: {baseline_samples: 3.5}",
         "vision: {max_observations: 0}",
         "motion: {hand_speed_rad_s: 0}",
         "motion: {pose_seconds: [0, 1.0]}",
+        "motor: {handle_closure_fraction: 1.01}",
         "motor: {gravity_nm: [10, 10, 10, .inf, 3, 3, 3]}",
         "thermal: {winding_limit: 75}",
         "telemetry: {camera_age_s: 0}",
@@ -53,7 +55,7 @@ def test_invalid_limits_fail_at_load(tmp_path, fragment):
 
 
 @pytest.mark.parametrize(
-    "args", [["pickup", "--sim"], ["pickup", "--real_robot"], ["--real_robot", "--only-task", "1"]]
+    "args", [["--sim"], ["--real_robot"], ["--real_robot", "--only-task", "1"]]
 )
 def test_limits_reach_setup_and_console_without_leaking(tmp_path, monkeypatch, args):
     profile = tmp_path / "station.yaml"
@@ -74,13 +76,16 @@ def test_limits_reach_setup_and_console_without_leaking(tmp_path, monkeypatch, a
         observed.append(limits.posture.base_tilt_rad)
         assert limits.posture.waist_rad == 0.055
 
-    def run(args, *, handoff):
-        assert not handoff
+    def run(options, selected):
+        args = robot_io.settings(options, execute=False)
         worker = Thread(target=lambda: observed.append(limits.posture.base_tilt_rad))
         worker.start()
         worker.join()
-        station = real.Station(None, real.parse(["--dashboard-demo"]), tmp_path)
-        ui = station.snapshot()["control_limits"]
+        robot = SimpleNamespace(
+            backend=args.backend, label="test", camera=None, body=None, presets=None
+        )
+        station = real.Station(robot, robot_io.controller_settings(args), tmp_path)
+        ui = station.info["control_limits"]
         assert ui["max_observations"] == 2 and ui["state_age_ms"] == 450
         assert ui["measured_height_mm"] == (-100, 100)
         assert ui["height_agreement_mm"] == 2
@@ -89,34 +94,23 @@ def test_limits_reach_setup_and_console_without_leaking(tmp_path, monkeypatch, a
             real.check_height({"table_offset_mm": 58}, 61)
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(real, "configure_robot", configure)
-    monkeypatch.setattr(real, "run_station", run)
+    monkeypatch.setattr(robot_io, "configure_robot", configure)
+    monkeypatch.setattr(workflow, "run", run)
     launcher.main([*args, "--config", str(profile)])
     assert observed[:2] == [0.04, 0.04]
     assert limits.posture.base_tilt_rad == 0.075
 
 
-def test_multi_task_handoff_retains_one_limit_profile(tmp_path, monkeypatch):
-    profile = tmp_path / "station.yaml"
-    profile.write_text("limits:\n  capture: {waist_drift_rad: 0.006}\n")
-    seen = []
-
-    def pickup(args, *, handoff):
-        assert handoff
-        seen.append(limits.capture.waist_drift_rad)
-        return tmp_path / "reference.json"
-
-    def observe(opts):
-        assert not opts["execute"]
-        seen.append(limits.capture.waist_drift_rad)
-        return 0
-
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(real, "configure_robot", lambda args: None)
-    monkeypatch.setattr(real, "run_station", pickup)
-    monkeypatch.setattr(workflow, "run", observe)
-    assert launcher.main(["--config", str(profile), "--real_robot", "--execute"]) == 0
-    assert seen == [0.006, 0.006]
+def test_handle_range_is_specific_to_the_narrow_grip():
+    angles = np.zeros(7)
+    curled = np.array([0, -0.62, -1.74, 1.55, 1.73, 1.56, 1.74])
+    args = (angles, curled, angles, curled, curled, 0.02)
+    with pytest.raises(RuntimeError, match="mug grip"):
+        bounded_targets(*args)
+    np.testing.assert_array_equal(bounded_targets(*args, handle=True)[1], curled)
+    with session_limits({"motor": {"handle_closure_fraction": 0.9}}):
+        with pytest.raises(RuntimeError, match="handle grip"):
+            bounded_targets(*args, handle=True)
 
 
 def test_overrides_apply_to_measurements_and_targets():

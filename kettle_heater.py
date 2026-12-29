@@ -43,6 +43,21 @@ class KettleHeater:
         self.on = True
         self.last_event = "human_start"
 
+    def preboil(self, water_ml, seated, upright):
+        """Model an operator's prior heating cycle for a newly connected bench.
+
+        Run only the thermal model up to its normal automatic cutoff. After
+        setup, the water cools in plant time, including during planning.
+        """
+        if self.last_event != "initial_cold":
+            raise ValueError("The kettle has already been used")
+        self.human_start(water_ml, seated, upright, lid_closed=True)
+        while self.on:
+            previous = self.temperature_C
+            self.step(1.0, water_ml, seated, upright, lid_closed=True)
+            if self.on and self.temperature_C <= previous:
+                raise ValueError("The kettle cannot reach boiling temperature")
+
     def step(
         self, dt, water_ml, seated, upright, lid_closed, rocker_angle_rad=0.0, robot_contact_N=0.0
     ):

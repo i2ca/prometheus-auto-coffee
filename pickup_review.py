@@ -1,4 +1,4 @@
-"""Optional Astra assessment from synchronized observations, after a confirmed stop."""
+"""Optional Astra assessment of the supervised lift during the active hold."""
 
 import json
 import time
@@ -22,7 +22,7 @@ _SCHEMA = {
 
 
 class PickupReview:
-    """The servo only retains immutable snapshots. No model call can resume motion."""
+    """Assess snapshots off the servo thread without authority to change targets."""
 
     def __init__(self, folder, initial_frame, initial_state):
         self.folder = folder
@@ -32,7 +32,7 @@ class PickupReview:
         self.samples[phase] = (frame, state, pads)
 
     def final_frame(self, camera, cancelled):
-        """Wait only after latching the stop, never on a servo tick."""
+        """Wait off the servo thread for another image during the continued hold."""
         started = time.monotonic()
         after = max(time.time(), self.samples["hold"][0].timestamp)
         while time.monotonic() - started < 0.5:
@@ -42,7 +42,7 @@ class PickupReview:
             if frame.timestamp > after and frame.received >= started:
                 return frame
             cancelled.wait(0.01)
-        raise ValueError("No new head image after the stop")
+        raise ValueError("No new head image during the active hold")
 
     def assess(self, cancelled):
         if cancelled.is_set():

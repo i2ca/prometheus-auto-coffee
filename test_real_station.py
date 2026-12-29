@@ -1,35 +1,47 @@
 """Exercise operator state and CLI interlocks without network sockets or a robot."""
 
 import json
-import subprocess
+import time
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 import real
-import real_config
+import robot_io
+from cli_config import DEFAULTS
 from robot_io import PrometheusIO
+from robot_signals import Frame
 from station import Handler
+
+
+def offline_camera():
+    return SimpleNamespace(
+        latest=lambda: Frame(np.zeros((480, 640, 3), np.uint8), time.time(), time.monotonic()),
+        status=lambda: dict(ok=True),
+    )
 
 
 @pytest.fixture
 def offline(tmp_path):
-    args = real.parse(["--dashboard-demo"])
-    return real.Station(None, args, tmp_path)
+    args = robot_io.settings(DEFAULTS | {"real_robot": True, "list-stages": True}, execute=False)
+    body = SimpleNamespace(armed=False, request_stop=lambda: None)
+    app = real.Station(PrometheusIO(offline_camera(), body, args), args, tmp_path)
+    cmd = SimpleNamespace(as_dict=lambda: {"op": "hold"})
+    app.plan = SimpleNamespace(shadow=False, primitives=[cmd], height_samples=[])
+    app.info.update(primitives=[cmd.as_dict()])
+    app.level_table = False
+    return app
 
 
-def test_demo_no_live_actions(offline, monkeypatch):
-    monkeypatch.setattr(real.head_vision, "request", lambda *a, **k: pytest.fail("GPT request"))
-    offline.command("/api/locate")
-    offline.process()
-    snapshot = offline.snapshot()
-    assert snapshot["mode"] == "demo" and snapshot["phase"] == "preview"
-    assert snapshot["target"]["uv"] == [471, 235]
-    assert offline.camera.latest().rgb.shape == (480, 640, 3)
-    assert not snapshot["bridge"]["ready"]
+@pytest.mark.parametrize(
+    "path",
+    ["/api/mode/gpt", "/api/coffee/1", "/api/simulate/1", "/api/simulate-gpt/1", "/api/scene"],
+)
+def test_no_legacy_shortcuts_or_mode_changes(offline, path):
     with pytest.raises(RuntimeError):
-        offline.command("/api/start", "guess")
+        offline.command(path)
+    assert offline.jobs.empty()
 
 
 def test_auth_requires_token_and_local_origin():
@@ -95,7 +107,8 @@ def test_click_without_heartbeat_never_arms(offline, monkeypatch):
 
 
 def test_shadow_without_calibration_keeps_pixel_preview(tmp_path, monkeypatch):
-    def offline_detection(frame, kind, out):
+    def offline_detection(frame, kind, out, *, cancelled):
+        assert not cancelled.is_set()
         assert frame.shape == (480, 640, 3) and kind == "mug"
         return np.array([250, 300]), 0.97
 
@@ -105,8 +118,8 @@ def test_shadow_without_calibration_keeps_pixel_preview(tmp_path, monkeypatch):
         raise RuntimeError("no telemetry")
 
     bridge = SimpleNamespace(read=no_state, telemetry=no_state)
-    args = real.parse(["--real"])
-    app = real.Station(PrometheusIO(real.RecordedHead(), bridge, args), args, tmp_path)
+    args = robot_io.settings(DEFAULTS | {"real_robot": True, "list-stages": True}, execute=False)
+    app = real.Station(PrometheusIO(offline_camera(), bridge, args), args, tmp_path)
     app.command("/api/locate")
     app.process()
     s = app.snapshot()
@@ -117,110 +130,90 @@ def test_shadow_without_calibration_keeps_pixel_preview(tmp_path, monkeypatch):
     json.dumps(s, allow_nan=False)
 
 
-@pytest.mark.parametrize(
-    "args",
-    [
-        ["--real", "--execute"],
-        ["--real", "--stages", "1,2"],
-        ["--real", "--through", "5"],
-        ["--real", "--robot-host", "0.0.0.0"],
-        ["--dashboard-demo", "--execute"],
-        ["--real", "--dashboard-demo"],
-        ["--real", "--wait-for-human"],
-    ],
-)
-def test_invalid_flags(args):
-    with pytest.raises(SystemExit):
-        real.parse(args)
-
-
-def test_launcher_real_mode_is_opt_in():
-    def invoke(*args):
-        return subprocess.check_output(["./prometheus", "head", *args, "--list-stages"], text=True)
-
-    assert "MuJoCo" in invoke("--stages", "1")
-    assert "motion disabled" in invoke("--real", "--stages", "1")
-    assert "motion disabled" in subprocess.check_output(
-        ["./prometheus", "gpt", "--real", "--stages", "1", "--list-stages"], text=True
+@pytest.mark.parametrize("path", ["/api/coffee.jpg", "/api/replay/1", "/api/replay/5"])
+def test_live_console_has_no_archive_or_simulation_endpoints(path):
+    replies = []
+    request = SimpleNamespace(
+        path=path, authorized=lambda: True, reply=lambda code, body: replies.append(code)
     )
-    assert "Offline replay" in invoke("--dashboard-demo")
+    Handler.do_GET(request)
+    assert replies == [404]
 
 
-@pytest.mark.parametrize("action", ["initial", "rest", 1, 2, 3, 4, 5])
-def test_coffee_console_actions_are_simulation_only(action, tmp_path, monkeypatch):
-    import sim_dashboard
-
-    monkeypatch.setattr(real_config, "default_bench", lambda: None)
-    args = real.parse(["--real", "--coffee-console"])
-    app = real.Station(PrometheusIO(real.RecordedHead(), None, args), args, tmp_path)
-    calls = []
-
-    def run(selected, folder, cancelled, publish):
-        calls.append(selected)
-        publish(np.zeros((480, 640, 3), np.uint8), "Simulating")
-        return "Complete"
-
-    monkeypatch.setattr(sim_dashboard, "run_coffee", run)
-    app.command(f"/api/coffee/{action}")
-    for path in ("/api/initial-pose", "/api/rest-pose", "/api/start", "/api/coffee/1",
-                 "/api/coffee/6", "/api/locate", "/api/simulate/1"):
-        with pytest.raises(RuntimeError):
-            app.command(path)
-    app.process()
-    assert calls == [action] and app.coffee_frame
-    assert app.info["simulation"]["passed"] and not app.info["simulation"]["running"]
-    assert app.info["challenge"] is None and app.plan is None
-    app.command("/api/coffee/rest")
-    app.command("/api/coffee/stop")
-    assert app.sim_cancel.is_set() and not app.cancelled.is_set()
-
-
-@pytest.mark.parametrize("stage", range(1, 6))
-def test_coffee_buttons_isolate_simulation(offline, monkeypatch, stage):
-    import run
-
-    calls = []
-    key = real.SIM_METRICS[stage][0]
-
-    class Episode:
-        def __init__(self, folder, mode):
-            assert folder.parent == offline.directory and mode == "local"
-
-        def run(self, through):
-            calls.append(through)
-            return [dict(passed=True, **{key: 5.14})]
-
-    monkeypatch.setattr(run, "Episode", Episode)
-    offline.command(f"/api/simulate/{stage}")
-    assert offline.snapshot()["simulation"]["running"]
-    for path in ("/api/locate", "/api/simulate/1"):
-        with pytest.raises(RuntimeError):
-            offline.command(path)
+def test_stop_discards_queued_localization(offline, monkeypatch):
+    monkeypatch.setattr(offline, "locate", lambda: pytest.fail("Cancelled image transfer"))
+    offline.command("/api/locate")
+    offline.cancelled.set()
     offline.process()
-    status = offline.snapshot()
-    assert calls == [stage] and len(status["tasks"]) == 5
-    assert status["phase"] == "idle" and status["challenge"] is None
-    assert status["simulation"]["passed"] and "5.14" in status["simulation"]["metric"]
-    assert not status["simulation"]["running"] and offline.plan is None
-    offline.execute = True
-    with pytest.raises(RuntimeError):
-        offline.command(f"/api/simulate/{stage}")
     assert offline.jobs.empty()
 
 
-def test_replays_require_auth_and_exact_stage():
-    replies = []
-    request = SimpleNamespace(authorized=lambda: False, path="/api/replay/1",
-                              reply=lambda *args: replies.append(args))
-    Handler.do_GET(request)
-    assert replies.pop()[0] == 403
-    request.authorized = lambda: True
-    for path in ("/api/replay/0", "/api/replay/6", "/api/replay/../report.json"):
-        request.path = path
-        Handler.do_GET(request)
-        assert replies.pop()[0] == 404
-    for stage in range(1, 6):
-        request.path = f"/api/replay/{stage}"
-        Handler.do_GET(request)
-        status, data, mime = replies.pop()
-        assert status == 200 and mime == "video/mp4" and data[4:8] == b"ftyp"
+@pytest.mark.parametrize("failure", ["lost_heartbeat", "lost_contact", "operator_stop"])
+def test_hold_faults_retire_the_original_lease(offline, monkeypatch, failure):
+    """A pending verification never suspends the command watchdog or permits restart."""
+    from threading import Event, current_thread
+    from unittest.mock import Mock
+
+    offline.execute = True
+    offline.expires = time.monotonic() + 5
+    offline.info.update(phase="ready", challenge="trial")
+    offline.bridge = SimpleNamespace(armed=False, request_stop=Mock(), stop=Mock(return_value=True))
+    monkeypatch.setattr(offline, "recheck", lambda: None)
+    release = Event()
+    running = Event()
+    owner = []
+
+    def lift(plan, bridge, guard, report, **options):
+        owner.append(current_thread())
+        bridge.armed = True
+        return "baseline"
+
+    def hold(plan, bridge, guard, report, baseline):
+        assert baseline == "baseline" and owner == [current_thread()]
+        report(contact_kpa=[3.0, 3.0])
+        running.set()
+        assert release.wait(3)
+        guard()
+        if failure == "lost_contact":
+            raise RuntimeError("Opposing finger contact lost")
+        pytest.fail("Command attempted after cancellation or heartbeat expiry")
+
+    monkeypatch.setattr(real, "run_trial", lift)
+    monkeypatch.setattr(real, "maintain_target", hold)
+    offline.command("/api/start", "trial")
+    offline.command("/api/heartbeat", "trial")
+    try:
+        offline.process()
+        assert running.wait(1) and offline.info["holding"]
+        assert offline.servo.is_alive()
+        offline.bridge.request_stop.assert_not_called()
+        offline.bridge.stop.assert_not_called()
+        offline.event("verifying", "Verify grip")
+        offline.command("/api/heartbeat", "trial")
+        with pytest.raises(RuntimeError):
+            offline.command("/api/heartbeat", "forged")
+        with pytest.raises(RuntimeError):
+            offline.command("/api/start", "trial")
+        if failure == "lost_heartbeat":
+            offline.lease_until = 0
+            with pytest.raises(RuntimeError):
+                offline.command("/api/heartbeat", "trial")
+        if failure == "operator_stop":
+            offline.command("/api/stop")
+        release.set()
+        offline.servo.join(timeout=2)
+        assert not offline.servo.is_alive()
+        if failure == "lost_heartbeat":
+            assert "heartbeat lost" in offline.servo_fault
+        elif failure == "lost_contact":
+            assert "contact lost" in offline.servo_fault
+        else:
+            assert offline.servo_fault is None
+    finally:
+        release.set()
+        offline.close_motion()
+    offline.bridge.request_stop.assert_called_once()
+    assert offline.confirm_latch()
+    assert not offline.info["holding"] and not offline.info["challenge"]
+    offline.command("/api/heartbeat", "trial")
+    assert not offline.lease_until

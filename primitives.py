@@ -65,6 +65,7 @@ class Capabilities:
     frames: tuple[str, ...]
     signals: tuple[str, ...] = ()
     max_batch: int = 10
+    wait_seconds: float = 10.0
 
     def __post_init__(self):
         if (
@@ -72,6 +73,7 @@ class Capabilities:
             or not set(self.sides) <= {"left", "right"}
             or type(self.max_batch) is not int
             or not 1 <= self.max_batch <= 10
+            or not math.isfinite(self.wait_seconds) or self.wait_seconds < 0.1
         ):
             raise ValueError("Invalid primitive capability profile")
         for group in (self.ops, self.sides, self.frames, self.signals):
@@ -87,6 +89,7 @@ class Capabilities:
             self.frames,
             self.signals,
             self.max_batch,
+            self.wait_seconds,
         )
 
 
@@ -116,6 +119,8 @@ def describe(caps):
             frames=list(frames),
             argument_counts=list(_sizes(op, caps)),
         )
+    if "wait_until" in ops:
+        ops["wait_until"]["timeout_range_s"] = [0.1, caps.wait_seconds]
     return dict(
         protocol=VERSION,
         max_batch=caps.max_batch,
@@ -167,8 +172,9 @@ def parse_batch(raw, caps):
         if side not in sides or frame not in frames:
             raise ValueError(f"Unsupported side or frame for {op}")
         args, t = item["args"], item["seconds"]
-        if not _number(t, 10) or t < 0.1:
-            raise ValueError("Duration must be 0.1 to 10 seconds")
+        max_time = caps.wait_seconds if op == "wait_until" else 10.0
+        if not _number(t, max_time) or t < 0.1:
+            raise ValueError(f"Duration must be 0.1 to {max_time:g} seconds")
         if (
             not isinstance(args, list)
             or len(args) not in _sizes(op, caps)

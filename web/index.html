@@ -18,11 +18,11 @@
           <path d="M14 18v3m12-3v3M16 31h8" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/>
         </svg>
         <strong>Prometheus</strong>
-        <span>G1 + Dex3</span>
+        <span>Coffee workflow</span>
       </div>
       <div class="row">
         <span class="badge" id="mode">Connecting</span>
-        <button id="stop" hidden>
+        <button id="stop" aria-keyshortcuts="Escape" hidden>
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect fill="currentColor" x="5" y="5" width="14" height="14" rx="2"/></svg>
           <span id="stop-label">Stop robot</span>
         </button>
@@ -31,59 +31,30 @@
   </header>
 
   <main class="layout">
-    <section class="panel tasks" id="tasks" aria-labelledby="tasks-title" hidden>
-      <div class="row task-header">
-        <h2 id="tasks-title">Coffee tasks</h2>
-        <div id="sim-modes" role="group" aria-label="Simulation mode" hidden>
-          <button id="demo-mode" aria-pressed="false">Demo</button>
-          <button id="gpt-mode" aria-pressed="false">GPT-6.3 · MuJoCo</button>
-        </div>
-        <span class="badge" id="simulation-label">MuJoCo · Simulation only</span>
-      </div>
-      <div id="coffee-poses" hidden>
-        <button id="coffee-initial" disabled>Move to initial pose</button>
-        <button id="coffee-rest" disabled>Return to rest pose</button>
-        <button id="coffee-stop" disabled>Stop simulation</button>
-      </div>
-      <div id="task-list" role="group" aria-label="Choose a coffee task to preview"></div>
-      <p id="coffee-help" class="caption" hidden>Each pose shows a right-arm transition. A numbered task starts a fresh simulation through that step. The kettle uses the simulated left hand. All seven buttons control MuJoCo only.</p>
-      <div id="coffee-view" hidden>
-        <div class="camera-bar row">
-          <h2>MuJoCo · Simulation only</h2>
-          <button id="coffee-close" hidden>Hide result</button>
-        </div>
-        <canvas id="coffee-frame" width="640" height="480" aria-label="MuJoCo simulation of the selected action"></canvas>
-      </div>
-      <div id="preview" hidden>
-        <video id="replay" controls muted playsinline aria-label="Recorded MuJoCo simulation"></video>
-        <div>
-          <div class="row">
-            <span class="eyebrow">Recorded simulation</span>
-            <button id="close-preview" aria-label="Close task preview">Close</button>
-          </div>
-          <h2 id="preview-title"></h2>
-          <p class="caption" id="clip-error" role="alert" hidden></p>
-          <p class="caption" id="task-help"></p>
-          <button id="simulate"></button>
-          <button id="mug-check">Go to mug controls</button>
-        </div>
-      </div>
-      <p class="caption" id="sim-result" role="status" hidden></p>
-    </section>
-
     <section class="camera panel" aria-label="Live camera and mug coordinates">
-      <div class="camera-bar row">
+      <div class="camera-bar row" id="camera-bar">
         <h2>
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4l2-3h6l2 3h4v13H3Z"/><circle cx="12" cy="13" r="4"/></svg>
-            <span id="camera-title">Head camera</span> <span id="sensor"></span>
+          <span id="view-name" aria-live="polite">Head camera</span>
+          <span id="sensor"></span>
         </h2>
         <div class="row">
-          <span id="age" class="numeric"></span>
+          <button id="next-view" type="button" aria-controls="frame" hidden>
+            <span id="view-count"></span>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 8a9 9 0 1 0 0 8M20 3v5h-5"/></svg>
+          </button>
+          <span id="recording" class="dot badge" hidden>REC · RGB</span>
+          <span id="age" class="numeric" title="Head camera age"></span>
           <span id="feed" class="badge dot">Waiting</span>
         </div>
       </div>
-      <div class="viewer">
-        <canvas width="640" height="480" id="frame" aria-label="Robot head camera with the last detected mug center" hidden></canvas>
+      <div class="viewer" id="viewer">
+        <canvas width="640" height="480" id="frame" aria-label="Robot head camera with task targets" hidden></canvas>
+        <div id="depth-key" hidden>
+          <span id="near"></span><span class="depth-gradient"></span><span id="far"></span>
+          <span class="depth-invalid">No data</span>
+        </div>
+        <span id="view-note" role="status" hidden></span>
         <div id="offline">
           <svg viewBox="0 0 48 48" width="44" height="44" class="icon" aria-hidden="true">
             <path d="M5 16V6h10m18 0h10v10m0 16v10H33M15 42H5V32"/>
@@ -92,9 +63,18 @@
           <span id="camera-message">Waiting for the head camera</span>
         </div>
       </div>
-      <dl class="readings">
+      <div id="placement" hidden>
+        <div class="placement-key">
+          <span><b class="seed">◇</b> Astra filter point</span>
+          <span><b class="aim">⊕</b> Mug rim target</span>
+          <span><b class="measured">●</b> Observed rim</span>
+        </div>
+        <p id="placement-error"></p>
+        <p id="placement-target" class="numeric"></p>
+      </div>
+      <dl class="readings" id="readings" hidden>
         <div><dt>Mug rim · pixels</dt><dd id="pixel">—</dd></div>
-        <div><dt id="confidence-label">Confidence</dt><dd id="confidence">—</dd></div>
+        <div><dt>Confidence</dt><dd id="confidence">—</dd></div>
         <div><dt>Rim · pelvis X, Y, Z</dt><dd id="position">—</dd></div>
       </dl>
       <p id="rim-fit" class="caption" hidden></p>
@@ -108,11 +88,36 @@
     <aside>
       <section class="panel card task">
         <div class="row">
-          <span class="eyebrow" id="task-kind">Stage 01 · Right hand</span>
+          <span class="eyebrow" id="task-kind">Coffee workflow</span>
           <span id="phase" class="badge">Idle</span>
         </div>
-        <h1 id="task-name">Pick up the mug</h1>
+        <h1 id="task-name">Waiting for tasks</h1>
         <p id="message" role="status">Waiting for the station</p>
+        <p id="bench-readings" class="caption numeric" hidden></p>
+        <div id="hold-notice" role="status" hidden>
+          <strong>Position control active</strong>
+          <span id="hold-owner"></span>
+          Use <strong>Stop robot</strong> or <kbd>Esc</kbd> to end control.
+          Stopping can release a held object.
+        </div>
+        <section id="pose-controls" hidden aria-labelledby="pose-title">
+          <div class="row">
+            <h2 id="pose-title">Arm position</h2>
+            <span id="pose-status" class="badge" role="status">Waiting</span>
+          </div>
+          <div id="pose-motion" hidden>
+            <div class="row">
+              <span id="pose-step"></span>
+              <span id="pose-percent" class="numeric"></span>
+            </div>
+            <progress id="pose-progress" value="0" max="1" aria-label="Arm movement progress"></progress>
+          </div>
+          <div class="pose-actions">
+            <button id="initial-pose" disabled aria-describedby="pose-note">Move to initial pose</button>
+            <button id="rest-pose" disabled aria-describedby="pose-note">Return to rest pose</button>
+          </div>
+          <p id="pose-note" class="caption"></p>
+        </section>
         <section id="astra-review" aria-label="Astra pickup review" role="status" aria-atomic="true" hidden>
           <div class="row">
             <h2>Astra review</h2>
@@ -121,63 +126,27 @@
           <p id="review-reason"></p>
           <p class="caption">Check the camera images to verify the result.</p>
         </section>
-        <button id="run-gpt" hidden disabled>Run all 5 stages</button>
-        <button id="locate" disabled>
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2"/><path d="M12 1v5m0 12v5M1 12h5m12 0h5"/>
-          </svg>
-          <span id="locate-label">Locate mug</span>
-        </button>
-        <button id="scene" hidden disabled>Inspect scene</button>
-        <button id="plan-pickup" hidden disabled aria-describedby="pickup-status">Plan pickup with GPT-6.3</button>
-        <p id="pickup-status" class="caption" role="status" hidden></p>
-        <p id="source" class="caption"></p>
-        <p id="guide-notice" class="caption" role="status" hidden></p>
-        <p id="review-notice" class="caption" hidden>After the stop is confirmed, Astra will review four head images covering approach, closure, lift and the final hand position, along with hand telemetry.</p>
-        <p id="planning-issues" class="caption" hidden></p>
-        <div id="pose-controls" hidden>
-          <label id="pose-check" hidden>
-            <input type="checkbox" id="pose-confirm" disabled autocomplete="off">
-            <span>I am at Prometheus with the physical stop in reach. I have checked both
-              arms and hands for this preset. Both hands are empty, the workspace is clear
-              and no other controller is running.</span>
-          </label>
-          <button id="initial-pose" disabled aria-describedby="pose-note">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-              <circle cx="12" cy="5" r="3"/><path d="M3 15l4-5h10l4 5M9 10v6l-2 5m8-11v6l2 5M9 16h6"/>
-            </svg>
-            Move to initial pose
-          </button>
-          <button id="rest-pose" disabled aria-describedby="pose-note">Return to rest pose</button>
-          <p id="pose-note" class="caption" role="status"></p>
-        </div>
         <div id="controls" hidden>
+          <p id="source" class="caption"></p>
+          <p id="guide-notice" class="caption" role="status" hidden></p>
+          <p id="review-notice" class="caption" hidden>During the hold, Astra will review four head images and hand telemetry from the pickup.</p>
+          <p id="planning-issues" class="caption" hidden></p>
           <div id="table-check" hidden>
             <label for="table-measured" id="table-label">Measured tabletop minus pelvis height (mm)</label>
-            <input id="table-measured" type="number" step="any" autocomplete="off">
+            <input id="table-measured" type="number" step="any" autocomplete="off" aria-describedby="table-match">
             <p class="caption" id="table-match"></p>
           </div>
-          <label>
-            <input type="checkbox" id="confirm" disabled autocomplete="off">
-            <span id="real-confirmation">I am at Prometheus with the physical stop in reach. I checked the empty, unbreakable 70 mm mug, its position and handle to the robot’s <strong>left</strong>. Everyone is clear, no other controller is running and joint 20 stays passive.</span>
-            <span id="sim-confirmation" hidden>I checked the simulated mug, its position and handle to the robot’s <strong>left</strong>. This trial moves only the MuJoCo model.</span>
-          </label>
-          <button id="start-pickup" disabled aria-describedby="pickup-help">Start pickup</button>
-          <p id="pickup-help" class="caption">One click starts the pickup. Stay here and supervise. Stop robot or Escape requests a stop. Use the physical stop for emergencies.</p>
+          <button id="init-tasks" disabled aria-describedby="source init-block">Init tasks</button>
+          <p id="init-block" class="caption" role="status" hidden></p>
         </div>
         <p id="error" role="alert" hidden></p>
-      </section>
-
-      <section class="panel card" id="inventory" hidden>
-        <h2>Objects in the last inspection</h2>
-        <ol id="objects"></ol>
       </section>
 
       <section class="panel card">
         <div class="row">
           <h2>
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>
-            <span id="feedback-title">Robot feedback</span>
+            Robot feedback
           </h2>
           <span class="numeric" id="robot"></span>
         </div>
@@ -191,19 +160,49 @@
           <div><dt>Peak motor average</dt><dd id="temperature">—</dd></div>
           <div id="casing-row" hidden><dt>Peak casing / limit</dt><dd id="casing">—</dd></div>
           <div id="winding-row" hidden><dt>Peak winding / limit</dt><dd id="winding">—</dd></div>
-          <div><dt>Thumb / opposing fingers</dt><dd id="contact">—</dd></div>
+          <div><dt>Last thumb / opposing fingers</dt><dd id="contact">—</dd></div>
         </dl>
+        <details id="thermometers" hidden>
+          <summary>Motor temperatures · °C</summary>
+          <table>
+            <thead><tr><th>Joint</th><th>Casing</th><th>Winding</th></tr></thead>
+            <tbody id="motors"></tbody>
+          </table>
+        </details>
         <p class="caption" id="close-height" hidden></p>
         <p class="caption" id="start-details" hidden></p>
         <p class="caption" id="thermal-block" role="status" hidden></p>
         <p class="caption" id="reason" hidden></p>
-        <div class="motion">
+        <div class="motion" id="motion" hidden>
           <div class="row">
             <span id="step">No motion plan</span>
             <span class="numeric" id="duration"></span>
           </div>
-          <progress id="progress" value="0" max="1" aria-label="Pickup progress"></progress>
+          <progress id="progress" value="0" max="1" aria-label="Current task progress"></progress>
         </div>
+      </section>
+
+      <section class="panel sequence" aria-labelledby="tasks-title" id="tasks" hidden>
+        <div class="sequence-head">
+          <div class="row">
+            <h2 id="tasks-title">Task sequence</h2>
+            <span id="count" class="numeric"></span>
+          </div>
+          <progress aria-label="Enabled tasks passed or observed" id="task-progress" value="0" max="1"></progress>
+        </div>
+        <ol id="task-list"></ol>
+        <template id="task">
+          <li>
+            <details>
+              <summary>
+                <span class="num numeric"></span>
+                <span class="name"></span>
+                <span class="status badge"></span>
+              </summary>
+              <p class="condition"></p>
+            </details>
+          </li>
+        </template>
       </section>
     </aside>
 

@@ -179,35 +179,15 @@ def build(cup=(0.33, -0.19), filter_xy=(0.34, -0.014), kettle=(0.335, 0.15), *, 
     return mj.MjModel.from_xml_string(ET.tostring(xml, encoding="unicode"))
 
 
-class Sim:
-    def __init__(self, model=None):
-        self.m = model if model is not None else build()
-        m = self.m
-        self.d, self.ik = mj.MjData(m), mj.MjData(m)
+class Kinematics:
+    """Independent FK, IK and dynamics buffers. No simulation stepping or I/O."""
+
+    def __init__(self, model):
+        self.m = model
+        self.d, self.ik = mj.MjData(model), mj.MjData(model)
         self.q = np.zeros(43)
-        self.q[HAND["left"]] = -OPEN
-        self.q[HAND["right"]] = OPEN
-        self.q[ARM["left"]] = [-0.16, 0.78, 0.15, 0.23, -0.68, 0.0, 0.0]
-        self.q[ARM["right"]] = [-0.16, -0.78, -0.15, 0.23, 0.68, 0.0, 0.0]
-        self.d.qpos[:43] = self.q
-        self.kp = np.r_[
-            np.full(15, 1200.0), np.tile([750, 750, 500, 500, 180, 150, 150] + [12] * 7, 2)
-        ]
-        self.kd = np.r_[np.full(15, 40.0), np.tile([34, 34, 18, 15, 2.6, 2.6, 2.6] + [0.75] * 7, 2)]
-        # Affine actuator damping is integrated implicitly by implicitfast.
-        # Force bounds still apply to the sum of P, D and gravity bias.
-        m.actuator_forcerange[:] = m.actuator_ctrlrange
-        m.actuator_forcelimited[:] = True
-        m.actuator_ctrllimited[:] = False
-        m.actuator_biastype[:] = int(mj.mjtBias.mjBIAS_AFFINE)
-        m.actuator_biasprm[:, 2] = -self.kd
-        assert np.array_equal(m.actuator_trnid[:, 0], np.arange(43))
-        self.jp = np.zeros((3, m.nv))
+        self.jp = np.zeros((3, model.nv))
         self.jr = self.jp.copy()
-        self.hook = None
-        self.action = "Ready"
-        self.steps = 0
-        mj.mj_forward(m, self.d)
 
     def pose(self, side, measured=False):
         d = self.d if measured else self.ik
@@ -239,13 +219,47 @@ class Sim:
             d.qpos[sl] = np.clip(d.qpos[sl] + np.clip(dq, -0.15, 0.15), lo + 0.002, hi - 0.002)
         return d.qpos[sl].copy(), np.linalg.norm(dp)
 
+
+class Sim(Kinematics):
+    def __init__(self, model=None):
+        super().__init__(model if model is not None else build())
+        m = self.m
+        self.q[HAND["left"]] = -OPEN
+        self.q[HAND["right"]] = OPEN
+        self.q[ARM["left"]] = [-0.16, 0.78, 0.15, 0.23, -0.68, 0.0, 0.0]
+        self.q[ARM["right"]] = [-0.16, -0.78, -0.15, 0.23, 0.68, 0.0, 0.0]
+        self.d.qpos[:43] = self.q
+        self.kp = np.r_[
+            np.full(15, 1200.0), np.tile([750, 750, 500, 500, 180, 150, 150] + [12] * 7, 2)
+        ]
+        self.kd = np.r_[np.full(15, 40.0), np.tile([34, 34, 18, 15, 2.6, 2.6, 2.6] + [0.75] * 7, 2)]
+        # Affine actuator damping is integrated implicitly by implicitfast.
+        # Force bounds still apply to the sum of P, D and gravity bias.
+        m.actuator_forcerange[:] = m.actuator_ctrlrange
+        m.actuator_forcelimited[:] = True
+        m.actuator_ctrllimited[:] = False
+        m.actuator_biastype[:] = int(mj.mjtBias.mjBIAS_AFFINE)
+        m.actuator_biasprm[:, 2] = -self.kd
+        assert np.array_equal(m.actuator_trnid[:, 0], np.arange(43))
+        self.hook = None
+        self.action = "Ready"
+        self.steps = 0
+        mj.mj_forward(m, self.d)
+
     def step(self, *, arm_gravity=None):
         d = self.d
-        d.ctrl[:] = self.kp * (self.q - d.qpos[:43]) + d.qfrc_bias[:43]
-        if arm_gravity is not None:
-            # The pickup adapter receives arm feedforward from the controller.
-            for joints, torque in ((ARM["left"], arm_gravity[:7]), (ARM["right"], arm_gravity[7:])):
-                d.ctrl[joints] += torque - d.qfrc_bias[joints]
+        d.ctrl[:] = self.kp * (self.q - d.qpos[:43])
+        if arm_gravity is None:
+            # Historical demonstrations used full inverse-dynamics bias.
+            d.ctrl[:] += d.qfrc_bias[:43]
+        else:
+            # The fixed-base plant approximates lower-body support and roll/pitch
+            # stabilization. The adapter supplies both arm torques. Waist yaw
+            # and the Dex3 fingers receive no implicit gravity feedforward.
+            d.ctrl[:12] += d.qfrc_bias[:12]
+            d.ctrl[13:15] += d.qfrc_bias[13:15]
+            d.ctrl[ARM["left"]] += arm_gravity[:7]
+            d.ctrl[ARM["right"]] += arm_gravity[7:]
         mj.mj_step(self.m, d)
         self.steps += 1
         if self.hook:

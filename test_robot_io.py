@@ -1,7 +1,6 @@
 """The same operator session, perception and policy work through either port."""
 
 import json
-import subprocess
 import time
 from dataclasses import replace
 from threading import Event
@@ -16,8 +15,11 @@ import real
 import real_config
 import robot_io
 import sim_camera
+import simulators
+from cli_config import DEFAULTS
 from pickup_primitives import parse_pickup
 from pickup_review import PickupReview
+from robot_limits import session_limits
 from sim_body import BENCH, SimBody
 
 AGAIN = {"decision": "observe_again", "commands": []}
@@ -32,44 +34,87 @@ def test_switch_is_explicit_and_resources_are_exclusive(monkeypatch):
         monkeypatch.setattr(robot_io, arg, forbidden)
     for name in ("trial_bench", "default_bench", "camera_path"):
         monkeypatch.setattr(real_config, name, forbidden)
-    args = real.parse(["--pickup", "--execute", "--review"])
-    assert args.sim and not args.real and args.robot_host is None
+    options = DEFAULTS | {"robot-host": "127.0.0.1", "bench": "private", "calibration": "private"}
+    args = robot_io.settings(options, execute=True)
+    assert args.sim and not args.real and args.robot_host is args.calibration is None
+    assert args.bench is BENCH
+    controller = robot_io.controller_settings(args)
+    assert set(vars(controller)) == {
+        "backend", "bench", "guide", "review", "execute", "enable_poses", "level_table",
+    }
+    with pytest.raises(AttributeError):
+        controller.execute = False
     with pytest.raises(ValueError, match="does not match"):
         real.Station(robot_io.PrometheusIO(None, None, args), args, None)
     with robot_io.open_robot(args) as robot:
-        assert robot.backend == "sim" and robot.presets is None
+        assert robot.backend == "sim" and robot.presets is not None
         assert robot.observe().state.ready
         assert not robot.body.armed
+        with pytest.raises(RuntimeError, match="confirmed stop"):
+            robot.read_only()
+        robot.body.request_stop()
+        view = robot.read_only()
+        assert view.observe().state.panic
+        assert not view.body.writable and not view.body.armed and view.presets is None
+        assert not hasattr(view.body, "arm") and not hasattr(view.body, "send")
+        assert view.camera is robot.camera
     assert not robot.camera.status()["ok"]
-    for flags, marker in (([], "MuJoCo"), (["--sim"], "MuJoCo"), (["--real"], "Real camera")):
-        output = subprocess.check_output(
-            ["./prometheus", "pickup", *flags, "--list-stages"], text=True
-        )
-        assert marker in output and "motion disabled" in output
 
 
-@pytest.mark.parametrize(
-    "extra",
-    [
-        ["--sim", "--real"],
-        ["--sim", "--enable-poses"],
-        ["--sim", "--robot-host", "127.0.0.1"],
-        ["--sim", "--bench", "unknown"],
-        ["--sim", "--calibration", "unknown"],
-        ["--real", "--cup", ".31", "-.17"],
-        ["--sim", "--cup", "nan", "0"],
-        ["--sim", "--stages", "2"],
-        ["--review"],
-        ["--sim", "--initial-pose", "--execute"],
-    ],
-)
-def test_mixed_sessions_rejected(extra):
-    with pytest.raises(SystemExit):
-        real.parse(["--pickup", *extra])
+@pytest.mark.parametrize("physical", [True, False])
+def test_preview_not_connected(physical, monkeypatch):
+    for arg in ("Bridge", "RealCamera"):
+        monkeypatch.setattr(robot_io, arg, forbidden)
+    for name in ("trial_bench", "default_bench", "camera_path"):
+        monkeypatch.setattr(real_config, name, forbidden)
+    opts = DEFAULTS | {"real_robot": physical, "list-stages": True}
+    args = robot_io.settings(opts, execute=True)
+    assert args.backend == ("real" if physical else "sim")
+    assert simulators.device_label(opts) == ("Prometheus" if physical else "MuJoCo")
+    with pytest.raises(ValueError, match="preview"), robot_io.open_robot(args):
+        pytest.fail("Preview opened the robot")
+    args.sim = args.real
+    with pytest.raises(ValueError, match="exactly one robot"):
+        robot_io.configure_robot(args)
 
 
-@pytest.fixture(scope="module")
-def observations():
+@pytest.mark.parametrize("field", ["calibration", "bench"])
+def test_physical_execution_uses_only_local_confirmed_profiles(monkeypatch, field):
+    monkeypatch.setattr(real_config, "trial_bench", forbidden)
+    opts = DEFAULTS | {"real_robot": True, field: "my.json"}
+    with pytest.raises(ValueError, match="confirmed"):
+        robot_io.settings(opts, execute=True)
+
+
+def test_fixture_must_match_the_approved_contact_threshold():
+    with session_limits({"contact": {"validated_kpa": 2.1}}):
+        with pytest.raises(ValueError, match="confirmation"):
+            robot_io.settings(DEFAULTS, execute=True)
+        assert robot_io.settings(DEFAULTS, execute=False).bench.contact_kpa == 1.922
+
+
+def test_new_provider_only_supplies_io(monkeypatch):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    fixture = SimpleNamespace(backend="sim", label="Fixture")
+    configure = Mock()
+    factory = Mock(return_value=nullcontext(fixture))
+    provider = simulators.Simulator("Fixture", configure, factory)
+    monkeypatch.setitem(simulators.SIMULATORS, "fixture", provider)
+    opts = DEFAULTS | {"simulator": "fixture"}
+    assert simulators.device_label(opts) == "Fixture"
+    args = robot_io.settings(opts, execute=False)
+    with robot_io.open_robot(args) as robot:
+        assert robot is fixture
+    configure.assert_called_once_with(args)
+    factory.assert_called_once_with(args, None)
+    with pytest.raises(ValueError, match="physical"):
+        simulators.simulator(opts | {"real_robot": True})
+
+
+@pytest.fixture
+def observations(initial_arm_fixture):
     # Only this fixture knows the placement. The controller sees frames and state.
     with SimBody((0.300, -0.155)) as body, sim_camera.SimCamera(body) as camera:
         frames = [camera.latest()]
@@ -92,7 +137,7 @@ def policy(monkeypatch):
 
     monkeypatch.setattr(head_vision, "resolve_codex", lambda: "fixture")
     monkeypatch.setattr(
-        head_vision, "codex", lambda *a: {"mug": dict(u=498, v=283, visible=True, confidence=98)}
+        head_vision, "codex", lambda *a, **kwargs: {"mug": dict(u=498, v=283, visible=True, confidence=98)}
     )
     monkeypatch.setattr(gpt_cli, "resolve_codex", lambda: "fixture")
     monkeypatch.setattr(gpt_cli, "codex", ask)
@@ -116,25 +161,25 @@ def make_station(tmp_path, backend, observations):
         armed=False,
         stop_connected=False,
     )
-    args = real.parse(["--pickup", "--" + backend, "--list-stages"])
+    opts = DEFAULTS | {"real_robot": backend == "real", "list-stages": True}
+    args = robot_io.settings(opts, execute=False)
     args.bench = BENCH
     if backend == "sim":
-        adapter = robot_io.MuJoCoIO(camera, body)
+        adapter = robot_io.MuJoCoIO(camera, body, args)
     else:
         adapter = robot_io.PrometheusIO(camera, body, args)
     folder = tmp_path / backend
     folder.mkdir()
-    return real.Station(adapter, args, folder)
+    return real.Station(adapter, robot_io.controller_settings(args), folder)
 
 
 def test_identical_observations_drive_identical_policy_and_plan(
     tmp_path, observations, policy, monkeypatch, pickup_reply
 ):
     # Replay into the Jetson adapter using the same intrinsics, without connecting.
-    monkeypatch.setattr(real_config, "planning_issues", lambda *a, **k: [])
-    monkeypatch.setattr(
-        real_config, "projector", lambda args, q, frame: sim_camera.projector(q, frame)
-    )
+    camera_file = tmp_path / "camera.json"
+    camera_file.write_text(json.dumps(sim_camera.CALIBRATION))
+    monkeypatch.setattr(real_config, "camera_path", lambda args, sensor: camera_file)
     pickup_reply["commands"][1]["seconds"] = 1.08
     for name in ("sim", "real"):
         app = make_station(tmp_path, name, observations)
@@ -200,7 +245,7 @@ def test_invalid_last_primitive_prevents_all_planning(
     assert not (tmp_path / "sim/capture-01/plan.json").exists()
 
 
-def test_review_needs_a_distinct_image_after_the_stop(tmp_path, observations, monkeypatch):
+def test_review_needs_a_distinct_image_during_the_hold(tmp_path, observations, monkeypatch):
     import pickup_review
 
     frames, state = observations
@@ -318,9 +363,22 @@ def test_primitives_follow_the_measured_tilt_and_original_grip(observations, pic
         (-110, -53, 112),
     ]
     for segment, offset in zip(plan.segments, offsets_mm, strict=True):
-        plan.sim.q[29:43] = segment.samples[-1]
-        p, rotation = plan.sim.pose("right")
+        plan.model.q[29:43] = segment.samples[-1]
+        p, rotation = plan.model.pose("right")
         np.testing.assert_allclose(plan.table_basis.T @ (p - base) * 1000, offset, atol=1)
         np.testing.assert_allclose(rotation, plan.table_basis, atol=0.01)
         expected = OPEN if segment.kind == "reach" else 0.77 * CLOSE
         np.testing.assert_allclose(segment.samples[-1, 7:], expected, atol=1e-12)
+
+
+def test_simulated_stop_only_session_waits_for_fresh_ack():
+    with session_limits({"bridge": {"stop_ack_s": 0.02}}):
+        with SimBody(panic_only=True) as body:
+            with body.lock:
+                body.sensors.silent.add("panic")
+            body.request_stop()
+            assert not body.armed and not body.stop()
+            with body.lock:
+                body.sensors.silent.remove("panic")
+            assert body._ack.wait(1) and body.stop()
+            assert body.telemetry().panic and not body.armed

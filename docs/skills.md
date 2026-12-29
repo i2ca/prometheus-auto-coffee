@@ -4,43 +4,17 @@
 
 Use the [nine-task workflow](workflow.md) for current runs, YAML selection and checkpoints. This page reproduces the original five-stage recordings. In this archive, stage 3 includes heating through cutoff, stage 4 lifts the kettle and stage 5 pours and straightens it.
 
-## Running experiments
+## Inspect the archived experiment
 
-The following commands run from the repository root after installation. Use a new output directory for each run. No network connection is needed for these examples.
-
-```bash
-.venv/bin/python run.py runs/nominal --mode local --through 5 --video
-.venv/bin/python verify.py runs/nominal
-.venv/bin/python run.py runs/shifted-test --mode local --through 5 \
-    --cup .325 -.181 --filter-xy .337 -.018 --kettle .331 .152
-.venv/bin/python record.py runs/shifted-test
-.venv/bin/python verify.py runs/shifted-test
-```
-
-Use `--through N` to run the first N stages. A partial run has `complete: false` in its report, even if every requested stage passed. The video verifier expects a full recording. Use `--window` for the interactive 3D view. The window uses a separate copy of the display state.
-
-| Object | Nominal XY in meters | Second layout |
-| --- | --- | --- |
-| Mug | (0.330, −0.190) | (0.325, −0.181) |
-| Dripper | (0.340, −0.014) | (0.337, −0.018) |
-| Kettle | (0.335, 0.150) | (0.331, 0.152) |
-
-The table is 0.785 m above the floor. In the simulation frame, +X points forward from the robot, +Y points to its left, and +Z points up. These CLI coordinates set the initial scene. In the original `local` and `gpt` modes, the controller estimates XY from a 960 × 720 orthographic RGB image at 1 mm per pixel. [Head mode](head-vision.md) uses a perspective camera and separate projection geometry. The visual detector assumes the current shapes, camera calibration and lighting.
-
-## Stage selection
-
-Use `./prometheus --list-stages --through 5` to see the archive IDs. For `local`, `gpt` or `head`, specify `--through N` or `--stages 1,2,4,5` without `--config` to select the archive runner. Space-separated IDs also work. Add `--list-stages` to preview the plan without creating a run or calling GPT.
+The public console uses only the shared workflow. The [five-stage runner](../archive/five_stage.py) is preserved for interpreting records. To inspect the original experiment offline, run the following commands.
 
 ```bash
-./prometheus local --through 5 --video
-./prometheus gpt --stages 1,2,4,5 --list-stages
+./prometheus watch --stage 4
+./prometheus verify
+./prometheus test test_coffee.py
 ```
 
-Stage IDs must be unique and ascending. In the initial scene, placement requires pickup, lifting the kettle requires a seated mug, and pouring requires a lifted kettle. A run can stop early.
-
-If stage 4 is requested without stage 3, a simulated human starts heating after stage 2. By default this is automatic. Add `--wait-for-human` to pause the simulation clock until Enter in the terminal. Ctrl+C or a closed input stream stops the run. Both modes leave the robot arms at rest through heating and require automatic cutoff. The simulator models a human start signal, with no physical button contact by the robot and no animated human. No switch coordinates or switch command are requested. A complete assisted run uses four localization calls in `head` or seven action selections in `gpt`.
-
-`report.json` lists `robot_stages`, `human_kettle` and the actual robot commands. For assistance, stage 3 records `actor="human"` and `assistance="simulated"` or `"confirmed"`. The five-stage timeline stays intact, so `complete` describes the full process and can include assistance. The video labels stage 3 as human assistance and keeps the filename `03-switch.mp4`. Waiting for terminal input adds no frames.
+These recordings and historical checks used additional views and simulator state. Their results cannot authorize motion in the current workflow.
 
 ## Reuse the skills
 

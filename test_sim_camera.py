@@ -10,6 +10,9 @@ from engine import mj
 from mug_depth import depth_rim, estimate_table, level_rim
 from real import project_mug
 from real_camera import CameraError
+from real_projection import HEIGHT, WIDTH
+from robot_limits import limits
+from robot_signals import Frame
 from sim_body import BENCH, SimBody
 from sim_camera import SimCamera, projector
 
@@ -24,10 +27,65 @@ def next_frame(camera, after):
     pytest.fail("No second simulated camera exposure")
 
 
+def test_front_is_on_demand_and_keeps_head_rgbd_active():
+    with SimBody() as body, SimCamera(body) as camera:
+        assert camera.status()["has_front"] and camera.status()["has_depth"]
+        current = camera.latest()
+        assert camera._front is None
+        # Even with the scene lock unavailable, an HTTP thread never waits
+        # for the renderer. It requests the next exposure and falls back.
+        with body.lock, pytest.raises(CameraError, match="Waiting"):
+            camera.front_rgb()
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                front = camera.front_rgb()
+                break
+            except CameraError as exc:
+                if "Waiting" not in str(exc) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.02)
+        assert front.shape == (HEIGHT, WIDTH, 3)
+        assert front.dtype == np.uint8 and not front.flags.writeable
+        assert np.any(front[:60]) and np.any(front[-60:])
+        head = next_frame(camera, current.received)
+        assert head.depth_png and head.depth_png != current.depth_png
+        assert not np.any(head.rgb[:60]) and not np.any(head.rgb[-60:])
+    with pytest.raises(CameraError, match="closed"):
+        camera.front_rgb()
+
+
+def test_stale_front_view_rejected_even_with_a_fresh_head():
+    camera = SimCamera(None)
+    rgb = np.zeros((HEIGHT, WIDTH, 3), np.uint8)
+    now = time.monotonic()
+    camera._frame = Frame(rgb, time.time(), now)
+    camera._front = (now - limits.console.frame_age_ms / 1000 - 1, rgb)
+    with pytest.raises(CameraError, match="Waiting"):
+        camera.front_rgb()
+    assert camera._front_request.is_set()
+
+
+def test_unavailable_front_renderer_leaves_the_head_online(monkeypatch):
+    renderer = mj.Renderer
+
+    def head_only(model, height, width):
+        if height == HEIGHT:
+            raise RuntimeError("No second context")
+        return renderer(model, height, width)
+
+    monkeypatch.setattr(mj, "Renderer", head_only)
+    with SimBody() as body, SimCamera(body) as camera:
+        assert not camera.status()["has_front"]
+        with pytest.raises(CameraError, match="No second context"):
+            camera.front_rgb()
+        assert next_frame(camera, camera.latest().received).depth_png
+
+
 @pytest.mark.parametrize(
     "xy, seed",
     [
-        ((0.330, -0.190), (527, 256)),
+        ((0.265, -0.055), (404, 309)),
         ((0.300, -0.155), (496, 288)),
     ],
 )
@@ -70,9 +128,15 @@ def test_mount_follows_measured_waist_and_rejects_mismatched_intrinsics():
                 changed = time.monotonic()
             frame = next_frame(camera, changed)
             assert not np.array_equal(frame.rgb, original.rgb)
-        optics = projector(body.read().q, frame)
-        camera_pose = d.cam("head_camera")
-        np.testing.assert_allclose(optics.position, camera_pose.xpos - d.body("pelvis").xpos)
+        # Physics now runs between reads. Compare both transforms at one encoder
+        # sample rather than comparing a stale sample with the moving live body.
+        state = body.read()
+        optics = projector(state.q, frame)
+        snapshot = mj.MjData(m)
+        snapshot.qpos[:43] = state.q
+        mj.mj_forward(m, snapshot)
+        camera_pose = snapshot.cam("head_camera")
+        np.testing.assert_allclose(optics.position, camera_pose.xpos - snapshot.body("pelvis").xpos)
         np.testing.assert_allclose(
             optics.rotation, camera_pose.xmat.reshape(3, 3) @ np.diag([1, -1, -1])
         )

@@ -1,4 +1,4 @@
-"""Private, sensor-specific configuration for the physical station."""
+"""Shared camera and bench checks, with private physical profiles kept local."""
 
 import json
 from pathlib import Path
@@ -35,23 +35,51 @@ def trial_bench():
     """Match the operator's lift confirmation to this one physical setup."""
     bench = BenchSetup.load(LOCAL_CONFIG / "bench.json")
     hand = json.loads((LOCAL_CONFIG / "dex3-contact.json").read_text())
+    camera = json.loads((LOCAL_CONFIG / "head-d435i.json").read_text())
+    validate_trial_profile(
+        bench, hand, camera, serial="327122071538", mount_source="operator_calibration"
+    )
+    return bench
+
+
+def validate_trial_profile(bench, hand, camera, *, serial, mount_source):
+    """Tie the threshold and camera provenance to the selected station fixture."""
     if (not isinstance(hand, dict) or not bench.prometheus_mug
             or hand.get("validated_for_lifting") is not True
             or hand.get("hand") != "right Dex3" or hand.get("passive_joint") != 20
             or bench.contact_kpa != limits.contact.validated_kpa
             or any(hand.get(key) != getattr(bench, key) for key in BENCH_FIELDS)):
         raise ValueError("Missing matching right Dex3 lift confirmation for the empty Prometheus mug")
+    validate_motion_camera(camera, serial=serial, mount_source=mount_source)
+
+
+def pose_bench():
+    """Arm-only motion needs aligned calibrated depth, without a mug grip record."""
     camera = json.loads((LOCAL_CONFIG / "head-d435i.json").read_text())
+    validate_motion_camera(camera, serial="327122071538", mount_source="operator_calibration")
+    return BenchSetup.load(LOCAL_CONFIG / "bench.json", observation=True)
+
+
+def validate_motion_camera(camera, *, serial, mount_source):
     if (not isinstance(camera, dict) or camera.get("sensor") != "D435i"
-            or camera.get("serial") != "327122071538"
-            or camera.get("mount_source") != "operator_calibration"
+            or camera.get("serial") != serial
+            or camera.get("mount_source") != mount_source
             or camera.get("depth_aligned_to_color") is not True
             or camera.get("depth_scale_m") != 0.001):
         raise ValueError("The trial needs the measured Prometheus D435i profile with aligned depth")
-    return bench
 
 
-def planning_issues(args, frame, telemetry, *, notes=None):
+def _check_profile(args, frame):
+    path = camera_path(args, frame.sensor)
+    if not path.is_file():
+        raise ValueError(f"Missing {frame.sensor} calibration")
+    if frame.sensor == "D435i":
+        return projection.d435i_uses_nominal_mount(path, frame)
+    projection.read_zed(path)
+    return False
+
+
+def planning_issues(args, frame, telemetry, *, notes=None, check_profile=_check_profile):
     """Separate pixel-only blockers from notices that still allow projection."""
     issues = []
     if not telemetry:
@@ -66,37 +94,32 @@ def planning_issues(args, frame, telemetry, *, notes=None):
             notes.append(f"Dex3 candidate {bench.shadow_contact_kpa:g} kPa for Shadow planning only.")
         elif bench.contact_kpa is None:
             notes.append("Path planning requires a validated Dex3 contact threshold.")
-    trial = args.execute and getattr(args, "pickup", False)
     if notes is not None and frame.sensor == "D435i" and not args.execute:
-        notes.append("Pickup planning only in this session.")
+        notes.append("Motion planning only in this session.")
     if frame.sensor == "Unknown":
         issues.append("Unknown head camera profile")
-    elif trial and (frame.sensor != "D435i" or not frame.depth_png):
-        issues.append("The physical trial needs a live D435i image with raw depth")
-    elif args.execute and not trial and frame.sensor != "ZED":
-        issues.append("D435i supports Shadow mode only")
+    elif args.execute and (frame.sensor != "D435i" or not getattr(frame, "depth_png", None)):
+        issues.append("The trial needs a live D435i image with raw depth")
     else:
-        path = camera_path(args, frame.sensor)
-        if not path.is_file():
-            issues.append(f"Missing {frame.sensor} calibration")
-        else:
-            try:
-                if frame.sensor == "D435i":
-                    nominal = projection.d435i_uses_nominal_mount(path, frame)
-                    if trial and nominal:
-                        issues.append("The physical trial requires a measured camera mount")
-                    if notes is not None:
-                        notes.append("The camera mount comes from the URDF. Verify X, Y, Z independently."
-                                     if nominal else
-                                     "Camera mount from the calibration file. Verify X, Y, Z independently.")
-                else:
-                    projection.read_zed(path)
-            except (ValueError, OSError, OverflowError) as exc:
-                issues.append(str(exc))
+        try:
+            nominal = check_profile(args, frame)
+            if args.execute and nominal:
+                issues.append("The trial requires a measured camera mount")
+            if notes is not None and frame.sensor == "D435i":
+                notes.append("The camera mount comes from the URDF. Verify X, Y, Z independently."
+                             if nominal else
+                             "Calibrated camera mount. Verify X, Y, Z independently.")
+        except (ValueError, OSError, OverflowError) as exc:
+            issues.append(str(exc))
     return issues
 
 
 def projector(args, q, frame):
-    if frame.sensor == "D435i" and (not args.execute or getattr(args, "pickup", False)):
-        return projection.load_d435i(camera_path(args, "D435i"), q, frame)
+    if frame.sensor == "D435i":
+        camera = projection.load_d435i(camera_path(args, "D435i"), q, frame)
+        if args.execute and camera.nominal_mount:
+            raise ValueError("The trial requires a measured camera mount")
+        return camera
+    if args.execute:
+        raise ValueError("Execution requires a calibrated D435i image")
     return projection.load_camera(camera_path(args, "ZED"), q, frame)

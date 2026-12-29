@@ -149,6 +149,7 @@ class Machine:
                 self.status[task.id] = status
                 self.notify()
                 raise
-            self.status[task.id] = "observed" if external else "passed"
+            witnessed = external(task) if callable(external) else external
+            self.status[task.id] = "observed" if witnessed else "passed"
             self.current = next((t for t in self.selected if self.status[t.id] == "pending"), None)
             self.notify()

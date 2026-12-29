@@ -165,13 +165,15 @@ class RealCamera:
         with self._condition:
             error = None
             try:
-                self.latest()
+                frame = self.latest()
             except CameraError as exc:
+                frame = None
                 error = str(exc)
             return {
                 "ok": error is None,
                 "key": self.key,
-                "sensor": self._frame.sensor if self._frame and not error else None,
+                "sensor": frame.sensor if frame else None,
+                "has_depth": bool(frame and frame.sensor == "D435i" and frame.depth_png),
                 "timestamp": self._frame.timestamp if self._frame else None,
                 "age_ms": round(1000 * self._frame.age(time)) if self._frame else None,
                 "error": error,

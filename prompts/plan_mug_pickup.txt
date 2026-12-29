@@ -18,6 +18,7 @@ The mug frame starts at the measured mug base. Use table axes, even when the pel
 4. hand with close_rad for close_seconds.
 5. shift by lift_mm for lift_seconds, conditional on sustained opposing finger contact.
 6. hold both with args [] for hold_seconds.
+The controller keeps the final targets active under supervision after step 6.
 Use the side and frame allowed by each operation. Preserve the exact geometry and finger angles.
 Choose seconds independently for each pose within pose_seconds_range. Use the lower end for
 a clear approach and longer for finer positioning. The local controller retimes each approach

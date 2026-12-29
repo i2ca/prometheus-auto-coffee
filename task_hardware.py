@@ -1,4 +1,4 @@
-"""Observe externally completed tasks on Prometheus. No actuator or pose commands."""
+"""Observe externally completed tasks through RobotIO. No actuator or pose commands."""
 
 import hashlib
 import json
@@ -17,7 +17,7 @@ from task_machine import KEYS, TASKS, Blocked
 _FORMAT = "prometheus-observation/1"
 # Use the pose-drift limits in real_motion.unchanged for both live samples and
 # resume comparisons. These are comparison tolerances, never motor targets.
-# Left hand slots 22:29 have no feedback in the physical bridge.
+# The common telemetry contract has no left-hand feedback in slots 22:29.
 _PARTS = {
     "legs": (slice(0, 12), "leg_drift_rad"),
     "waist": (slice(12, 15), "waist_drift_rad"),
@@ -89,7 +89,7 @@ def _measure(frame, state):
     }
 
 
-def _observe(robot, *, latched=False):
+def _observe(robot, *, verify=None):
     """Require two fresh RGB-D and Dex3 samples after the operator's click."""
     after = time.monotonic()
     deadline = after + limits.station.observation_timeout_s
@@ -98,10 +98,12 @@ def _observe(robot, *, latched=False):
         try:
             frame = robot.camera.latest()
             state = robot.body.telemetry()
-            if latched and not state.panic:
-                raise Blocked("A confirmed stop is required for the supervised observation.")
+            if verify is not None and (state.panic is not False or not robot.body.armed):
+                raise Blocked("The supervised hold is no longer active.")
             if min(frame.received, state.hand_time) > after:
                 current = _measure(frame, state)
+                if verify is not None:
+                    verify(state)
                 if first is None:
                     first = current
                     after = time.monotonic() + limits.station.observation_gap_s
@@ -113,9 +115,9 @@ def _observe(robot, *, latched=False):
         except Blocked:
             raise
         except (AttributeError, RuntimeError, ValueError, TypeError, OverflowError) as exc:
-            raise Blocked(f"Cannot verify fresh physical feedback. {exc}") from exc
+            raise Blocked(f"Cannot verify fresh feedback. {exc}") from exc
         time.sleep(0.02)
-    raise Blocked("No fresh pair of camera and joint readings. Check the physical streams.")
+    raise Blocked("No fresh pair of camera and joint readings. Check the sensor streams.")
 
 
 def _checksum(data):
@@ -127,7 +129,7 @@ def _write(folder, robot, task, observation, source):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     data = dict(
         format=_FORMAT,
-        backend="real",
+        backend=robot.backend,
         station=robot.label,
         task=task.id,
         source=source,
@@ -142,55 +144,77 @@ def _write(folder, robot, task, observation, source):
     return path
 
 
-def save_pickup_reference(robot, folder):
-    """Record a stationary measurement *after* the supervised physical stop."""
-    if robot.backend != "real":
-        raise Blocked("A physical reference requires Prometheus telemetry.")
-    observation = _observe(robot, latched=True)
-    return _write(folder, robot, TASKS[0], observation, "supervised_pickup")
+def save_pickup_reference(robot, folder, *, verify):
+    """Record a stationary grasp while the original controller is still active."""
+    if not callable(verify):
+        raise Blocked("Grip verification is required during the hold.")
+    observation = _observe(robot, verify=verify)
+    return _write(folder, robot, TASKS[0], observation, "supervised_hold")
 
 
-def _read_reference(path, robot):
+def save_task_reference(robot, folder, task, *, verify):
+    """Capture fresh, stationary RGB-D and joint evidence during active control."""
+    observation = _observe(robot, verify=verify)
+    return _write(folder, robot, task, observation, "instrumented_hold")
+
+
+def _read_reference(path, robot, *, handoff=False):
     try:
         data = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
         if not isinstance(data, dict) or data.get("format") != _FORMAT:
-            raise ValueError("Only a physical observation can be used on Prometheus")
+            raise ValueError("Expected a robot observation checkpoint")
         if (
             data.pop("sha256") != _checksum(data)
-            or data["backend"] != "real"
+            or data["backend"] != robot.backend
             or data["station"] != robot.label
             or data["task"] not in KEYS
-            or data["source"] not in ("operator", "supervised_pickup")
-            or (data["source"] == "supervised_pickup" and data["task"] != TASKS[0].id)
+            or data["source"] not in ("operator", "supervised_pickup", "supervised_hold", "instrumented_hold")
+            or (data["source"].startswith("supervised") and data["task"] != TASKS[0].id)
         ):
-            raise ValueError("Damaged reference or mismatched station")
+            raise ValueError("Damaged reference or mismatched backend or station")
+        if handoff and data["source"] != "supervised_pickup":
+            raise ValueError("A handoff requires a supervised lift reference")
         sample = data["observation"]
         stamp = sample["camera_time"]
         if (
             type(stamp) not in (int, float)
             or not 0 < stamp <= time.time() + limits.telemetry.clock_lead_s
             or type(sample["stop_latched"]) is not bool
+            # Historical supervised records were taken only after a stop.
+            or (data["source"] == "supervised_pickup" and not sample["stop_latched"])
+            or (data["source"] in ("supervised_hold", "instrumented_hold") and sample["stop_latched"])
             or sample["pose_rad"].keys() != _PARTS.keys()
             or any(len(bytes.fromhex(sample[k])) != 32 for k in ("camera", "depth"))
         ):
-            raise ValueError("Invalid physical observation")
+            raise ValueError("Invalid robot observation")
         for name, (part, _) in _PARTS.items():
             _vector(sample["pose_rad"][name], part.stop - part.start)
         return data["task"], sample
     except (KeyError, TypeError, AttributeError, ValueError, OSError, OverflowError) as exc:
-        raise Blocked(f"Invalid physical reference {path}. {exc}") from exc
+        raise Blocked(f"Invalid observation reference {path}. {exc}") from exc
 
 
-class HardwareTasks:
+class ObservedTasks:
     """Manual observations only. Each boundary requires its own witness and live sensor check."""
 
     def __init__(self, robot, folder, resume, confirm):
-        if robot.backend != "real" or robot.body.writable or robot.body.armed:
-            raise Blocked("Physical observation requires a read-only Prometheus bridge.")
+        if robot.body.writable or robot.body.armed:
+            raise Blocked("Observation requires a read-only, unarmed bridge.")
         self.robot, self.folder, self.confirm = robot, folder, confirm
         self.after, self.reference = _read_reference(resume, robot) if resume else (None, None)
         self.resuming = resume is not None
         self.entry = self.result = self.witness = None
+
+    def continue_from(self, path):
+        """Continue this run after a supervised lift, allowing disabled tasks.
+
+        Unlike an explicit resume, this transition can skip over an externally
+        supplied result. The operator must still attest the next entry condition.
+        """
+        if self.after is not None or self.entry is not None or self.result is not None:
+            raise Blocked("A handoff requires a new observation session.")
+        self.after, self.reference = _read_reference(path, self.robot, handoff=True)
+        return self
 
     def metrics(self):
         try:
@@ -211,10 +235,8 @@ class HardwareTasks:
     def check(self, task, *, before):
         if before:
             if self.resuming and self.after != task.predecessor:
-                raise Blocked("The physical reference must match the preceding task.")
-            self._attest(
-                "/api/check-entry", "I checked the actual starting condition. " + task.requirement
-            )
+                raise Blocked("The observation reference must match the preceding task.")
+            self._attest("/api/check-entry", task.requirement)
             current = _observe(self.robot)
             # If an intermediate task is disabled, an external operator supplies
             # its outcome. The older pose no longer represents this boundary.
@@ -239,7 +261,7 @@ class HardwareTasks:
     def perform(self, task):
         if not self.entry or self.entry[0] != task.id or self.witness is not None:
             raise Blocked("First verify the measured starting condition.")
-        self._attest("/api/confirm-external", "I witnessed the external result. " + task.result)
+        self._attest("/api/confirm-external", task.result)
         self.witness = task.id
 
     def commit(self, task):
@@ -249,3 +271,11 @@ class HardwareTasks:
         self.after, self.reference = self.result
         self.resuming = False
         self.result = None
+
+
+def check_reference(robot, path, task):
+    """Compare a persisted checkpoint to current sensors without restoring state."""
+    after, previous = _read_reference(path, robot)
+    if after != task.predecessor:
+        raise Blocked("The observation reference must match the preceding task.")
+    _compare(previous, _observe(robot))

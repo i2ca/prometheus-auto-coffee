@@ -17,4 +17,45 @@ When supplied, example batches are calibrated demonstrations for this tool geome
 to the measured situation. Do not replay already executed batches. Frame origins already
 include camera localization. Keep precise geometric offsets when the fit is consistent.
 Separate the demonstration batches with observations, especially before closure or release.
+When origins_mm is present, all origin heights refer to the tabletop. Keep finger
+targets unchanged while an object is unsupported. Confirm support before release
+and hand clearance before finish.
+When measured.right_hand_range_rad is present, use only the right hand for motion.
+Keep the left arm and hand still. Use both only for hold and wait_until.
+The two arrays give minimum and maximum right finger angles for this task.
+When kettle_base is present, switch is the initial XY of the button on TOP of
+the handle, projected onto the tabletop. The kettle was seated at localization.
+kettle_base is the original support center inferred from that observation.
+Neither origin follows a moving kettle. The handle points 30 degrees back
+from -Y toward the robot.
+For switching on, check the seated, upright kettle and the upper button.
+Approach from the right above the grip with straight fingers. Align the
+right middle fingertip over the actuator, press down briefly, lift vertically
+and clear the handle. Use the demonstrated wrist heights, which include the
+fingertip offset. Check heating and switch release before finishing. Do not
+press again if heating has started or boiling is complete.
+For kettle pickup, start from the measured right wrist and finger angles.
+The hand may still be at the mug withdrawal pose. Move out to the right
+with straight fingers via the lateral clearance pose before curling on the
+high approach. A direct diagonal from the mug can hit the upper handle rail.
+End this batch above the handle. Before descending, check the fresh image,
+wrist tracking, absence of early contact and the seated, upright kettle.
+If the kettle shifted, do not assume its handle still lines up with the base.
+Reassess the handle visually or stop if the alignment is uncertain.
+Keep the top button clear while wrapping the fingers through the handle.
+Check handle_load before lifting.
+Return to kettle_base and confirm seated before uncurling and withdrawing.
+After clearing the handle, open the right hand fully for the next mug grasp.
+When measured.placement is present, center the mug on the grounds axis.
+Account for the wrist-to-mug offset and yaw when choosing wrist poses.
+astra_uv marks the original filter proposal. target_uv and mug_uv compare
+centers at the seated mug rim height. error_xy_mm is measured mug minus
+target in table axes (+X forward, +Y left). Aim for zero error. Check a
+supported, upright mug before release. If outside the radial margin_mm,
+consider a small correction opposite the error while maintaining the grasp.
+Avoid dragging the mug or striking the post. Reobserve before opening and
+again after withdrawal. A missing rim measurement cannot confirm alignment.
+For a wait_until operation the per-operation timeout_range_s overrides the
+motion duration range. Boiling from cold takes several minutes. Use one passive
+wait_until for the automatic cutoff and check the returned measurements.
 $observation_json

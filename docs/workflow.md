@@ -1,50 +1,88 @@
 # Run and resume the coffee workflow
 
-[Setup](../README.md#run-from-a-fresh-clone) · [Default configuration](../config.yaml) · [Head video](../demo/workflow/head.mp4) · [Astra decisions](../demo/workflow/decisions.json) · [Measurements](../demo/workflow/report.json)
+[Setup](../README.md#run-from-a-fresh-clone) · [Configuration](../config.yaml) · [Shared controller](shared-pickup.md) · [Physical operator guide](real-robot.md)
+
+One [state machine](../task_machine.py) runs the selected tasks on MuJoCo, [Isaac Sim](isaacsim.md) or the physical robot. The [workflow](../workflow.py) keeps the same camera, console URL, log directory and control session throughout the run. The adapter supplies measurements and command channels. A missing capability blocks the affected task.
 
 ## First run
 
-From the repository root, preview the selection, then run either the offline or the Astra simulation.
+Run the following from the repository root. The first two commands inspect the resolved settings without opening a device. The last starts the simulator selected in the repository’s [config.yaml](../config.yaml) and overrides its `execute: false` setting. The checked-in profile uses Isaac Sim with preboiled water and skips tasks 3 and 4. Use `--simulator mujoco` if Isaac Sim is unavailable. See [handle switch operation](#operate-the-handle-switch-in-simulation) to enable heating.
 
 ```bash
-./prometheus --list-stages
-./prometheus --config config/coffee-local.yaml
-./prometheus --execute --video
+./prometheus --execute --show-config
+./prometheus --execute --list-stages
+./prometheus --execute
 ```
 
-The offline profile runs all nine tasks in the terminal. The last command opens a web console using the default Astra policy. Check the image and the starting condition, tick the checkbox and click **Start simulation**. **Stop simulation** or Escape cancels a running simulation. Use Ctrl+C in the terminal to close the console after inspection. With the shipped settings, `./prometheus` alone opens a preview.
+1. Check **SIM**, the live camera, joint feedback, empty hands and workspace. The console opens without moving the robot or contacting Astra. With `--headless`, open the full private **Operator console** URL manually.
+2. Both simulators start at rest. Select **Move to initial pose** and wait for the measured posture. Before starting, **Return to rest pose** reverses the movement. See [arm positioning](shared-pickup.md#arm-positioning).
+3. If you selected `--level-table`, enter the independently measured tabletop height relative to the pelvis in millimeters. Select **Init tasks** once. This shares observations with Astra and authorizes the enabled tasks in sequence. Motion can start as soon as the automatic checks pass.
+4. Keep the original console tab open. Watch the task rows, **Thinking** timer and sensor feedback. The sequence needs no separate confirmation after the lift or at later task boundaries. Even after the final task, keep supervising until you select **Stop robot** or press Escape in the focused console and verify the stop.
 
-### Motion and waiting time
+For a lift-only session, use `./prometheus --only-task 1 --execute --video`. To test arm positioning and preview task 1 without executing it, use `./prometheus --only-task 1 --enable-poses`. In read-only mode, **Init tasks** can request a task 1 preview from a measured initial posture. A preview moves no joints and records no task completion.
 
-In the web console, MuJoCo targets one second of motion per second of wall time. A slow frame can extend a movement. The simulator never speeds up to recover time spent waiting for Astra. The **Simulation time (s)** reading pauses while Astra locates a landmark or plans the next batch. The amber **Thinking · mm:ss** badge shows the elapsed wall time for that request. Each new request starts at zero, and refreshing the page keeps the current count.
+## Camera views
 
-Use `./prometheus --execute --policy local` to watch the same scene with offline examples and no model waits. Simulated runs with `--headless` run as fast as the computer allows. Video recordings follow simulated time and omit the pauses for inference.
+Click the live image, the camera header or its numbered button to advance one view. The button also accepts Enter and Space. Each tab starts in color and returns to color after the last available view.
+
+| View | What you see |
+| --- | --- |
+| **Head camera** | Color image with the current task's visual markers, including the [placement target](head-vision.md#task-2-placement-target). |
+| **Head depth** | D435i optical depth. Warm colors are near and cool colors are far. The scale stays fixed from 0.25 to 0.85 m. Valid depths outside it use the endpoint colors. Black means missing or invalid depth, or image padding. |
+| **Front camera** | A simulated view facing the robot, showing its arms and the coffee station. Isaac Sim can disable this view with `--no-front-camera`. |
+
+The console skips unavailable views. While waiting for a requested view it can show the live head color image. The age indicator always refers to the head sensor. The camera selection affects only this display. Astra, motion checks and recordings keep using the original head stream. With `--video`, `head.mp4` contains head color without markers. A missing or stale head stream still interrupts supervision in every view.
+
+## Right-handed layout
+
+After the initial pose, only the right arm and hand manipulate objects. The controller holds the left side at its initial targets. Task 4 waits for the automatic cutoff. Both arms still participate in the separate positioning moves.
+
+The [layout shared by both simulators](../sim_fixture.py) uses meters relative to the pelvis. X points forward and positive Y points to the robot’s left. The observer facing the robot sees the sides reversed.
+
+| Object | X | Y | Override in [config.yaml](../config.yaml) |
+| --- | ---: | ---: | --- |
+| Mug | 0.265 | −0.055 | `scene.cup` |
+| Filter stand | 0.365 | +0.025 | `scene.filter-xy` |
+| Kettle base | 0.455 | −0.160 | `scene.kettle` |
+
+A null entry uses the fixture default. The mug handle faces left. The stand post leaves the right-hand approach clear. The kettle handle points right and 30° toward the robot. Its power button sits on the upper end of the grip near the lid. The coffee jar sits to the left of the filter. The [camera estimates](head-vision.md) supply the positions used for planning. Moving any object can change visibility, reach and clearance.
 
 ## State transitions
 
-The [machine](../task_machine.py) visits enabled tasks in this order, regardless of YAML key order. Each row starts from the preceding row's result. Task 1 starts with open hands, the ready posture and an empty, upright mug in reach. The links provide **MuJoCo** snapshots taken after each successful task on the default scene.
+The order is fixed. Task 1 requires the ready posture, empty open hands and an upright empty mug in reach. Each later task requires the result of its immediate predecessor, including after a gap.
 
-| # | Task key | Required result | Saved state |
-| --- | --- | --- | --- |
-| 1 | `pick_up_mug` | The right hand holds the empty mug upright **above the table**. | [01](../demo/workflow/checkpoints/01-pick_up_mug.json) |
-| 2 | `place_mug_under_filter` | The mug rests under the filter. The right hand has released and withdrawn. | [02](../demo/workflow/checkpoints/02-place_mug_under_filter.json) |
-| 3 | `turn_on_kettle` | The switch has started the heater. The hand is clear. | [03](../demo/workflow/checkpoints/03-turn_on_kettle.json) |
-| 4 | `wait_for_boil` | Water has boiled and the heater has switched off. | [04](../demo/workflow/checkpoints/04-wait_for_boil.json) |
-| 5 | `pick_up_kettle` | The left hand holds the hot kettle upright by its handle. | [05](../demo/workflow/checkpoints/05-pick_up_kettle.json) |
-| 6 | `pour_water` | Coffee has reached the mug and the kettle is upright with flow stopped. | [06](../demo/workflow/checkpoints/06-pour_water.json) |
-| 7 | `return_kettle` | The kettle rests on its original base, the left hand is clear and the filter has drained. | [07](../demo/workflow/checkpoints/07-return_kettle.json) |
-| 8 | `pick_up_coffee` | The right hand has slid the filled mug clear of the stand and lifted it. | [08](../demo/workflow/checkpoints/08-pick_up_coffee.json) |
-| 9 | `serve_coffee` | The filled mug rests upright at the serving point with the hand withdrawn. | [09](../demo/workflow/checkpoints/09-serve_coffee.json) |
+| # | YAML key | Required result |
+| --- | --- | --- |
+| 1 | `pick_up_mug` | Empty mug held upright above the table in the right hand. |
+| 2 | `place_mug_under_filter` | Mug [visually centered on the stand](head-vision.md#task-2-placement-target), released and right hand clear. |
+| 3 | `turn_on_kettle` | Heating started on the base and hand clear of the switch. |
+| 4 | `wait_for_boil` | Boiling confirmed, heater off and kettle upright on its base. |
+| 5 | `pick_up_kettle` | Hot kettle lifted upright by its handle and mug still under the filter. |
+| 6 | `pour_water` | Coffee in the mug, flow stopped and kettle held upright. |
+| 7 | `return_kettle` | Kettle on its original base, hand withdrawn and coffee drained into the mug. |
+| 8 | `pick_up_coffee` | Filled mug clear of the filter, upright in the right hand. |
+| 9 | `serve_coffee` | Filled mug upright at the serving position, released and hand withdrawn. |
 
-The machine checks the entry condition, performs the task, checks the result and writes the checkpoint before advancing. `skipped` leaves the scene unchanged. A missing prerequisite blocks the sequence. A failure or interruption stops it without retrying. A new run must start from a verified state.
+The console displays all nine rows. Expand a task to read its entry condition. A **skipped** row sends no commands and supplies no result. A **passed** row requires the local result check and a saved checkpoint. A blocked, failed or interrupted task prevents further progress. The console has no manual completion buttons.
+
+### Control at a task boundary
+
+After the [six-command lift](shared-pickup.md#the-six-command-pickup-profile), the controller checks opposing contact and fresh stationary measurements under active control. When task 2 is enabled and the necessary I/O is available, the sequence continues automatically while maintaining the raised grasp. If review is enabled, Astra must also report a visible lift. The physical adapter always requires this review.
+
+For tasks 2–9 the [planning loop](../task_policy.py) sends Astra the next goal, head image, measurements, examples and previous decisions. The [local controller](../sequence_control.py) checks each proposed batch, including arm and hand limits, before dispatch. It tests the result independently of the model. For example, release requires support, and waiting for the kettle requires evidence of heating. With 700 mL of water at 25 °C, the simulated heater takes about 268 seconds to reach cutoff. The instrumented bench allows a `wait_until` timeout of up to 360 seconds. Keep the console connected throughout.
+
+**Active hold** means the servo still sends the last approved targets at 50 Hz. This continues during model calls, between commands, after final completion and if a missing prerequisite blocks progress. On the physical adapter, task 1 can complete and remain held, but the controller cannot advance to bilateral manipulation without the necessary I/O. Never start a second controller or enter the workspace during a hold.
+
+Switching to a terminal or resizing the browser leaves control active. If the browser suspends the page or slows its timers, the heartbeat may expire. The controller requests a stop if you close or reload the page, the heartbeat expires, video or telemetry goes stale, or a control fault occurs.
+
+Select **Stop robot** or press Escape with the console focused to end control. Verify the latch. Stopping can release a held object. The controller cannot rearm.
 
 ## Select tasks in YAML or on the command line
 
-A named file replaces the repository profile. Missing options use built-in defaults. Omitting the entire `tasks` section enables all tasks. An explicit section enables **only** keys set to `true`. For example, save this as `config/local/mug.yaml` for a two-task experiment.
+A file selected by `--config FILE` replaces `config.yaml`. Omitted settings use built-in defaults. Omitting `tasks` enables all nine. An explicit section enables only the keys set to `true`. An empty `tasks: {}` selects none. For example, save this profile as `config/local/mug.yaml`.
 
 ```yaml
-execute: true
-policy: local
+execute: false
 video: true
 tasks:
   pick_up_mug: true
@@ -52,64 +90,75 @@ tasks:
 ```
 
 ```bash
-./prometheus --config config/local/mug.yaml --show-config
-./prometheus --config config/local/mug.yaml --headless
+./prometheus --config config/local/mug.yaml --list-stages
+./prometheus --config config/local/mug.yaml --only-task 1 --execute
 ./prometheus --config config/local/mug.yaml --no-place-mug-under-filter --no-video
 ```
 
-Use `--only-task 1` or `--only-task pick_up_mug` to replace the entire selection. Individual flags such as `--pour-water` and `--no-pour-water` override one key. Use these separately from `--only-task`. `--start-at` filters out earlier tasks without enabling disabled ones. `tasks: {}` is a no-op.
+- `--only-task 1` or `--only-task pick_up_mug` replaces the task selection. It uses the same controller, permissions and checks as a longer run.
+- Individual switches such as `--pour-water` and `--no-pour-water` override one key. Use these separately from `--only-task`.
+- `--start-at 4` or `--start-at wait_for_boil` filters out earlier tasks. It never enables a disabled task or creates the required starting state.
+- To leave the kettle switch to an operator, use `--no-turn-on-kettle` or the [assisted profile](../config/coffee-assisted.yaml). Inspect it with `./prometheus --config config/coffee-assisted.yaml --list-stages`. Task 4 still checks for a seated, heating kettle. With the default cold scene, skipping the switch will block task 4. The simulator never injects a switch event.
 
-**Switch assistance.** The [assisted profile](../config/coffee-assisted.yaml) disables task 3 and enables `human-kettle`. In simulation this supplies an external switch event once the mug is in place. Task 4 still waits for automatic cutoff. Without that event a cold kettle blocks task 4. On hardware the operator checks the actual kettle. The simulated event never affects the real device.
+### Operate the handle switch in simulation
 
-```bash
-./prometheus --config config/coffee-assisted.yaml --policy local --headless
-```
-
-## Resume a simulation
-
-`--start-at` selects work. `--resume` restores the scene. Starting task 2 with the mug on the table is blocked. To begin with the mug already raised, use the checkpoint for task 1. Choose one example below.
+To run the heating stages from a profile that skips them, keep tasks 1 and 2 enabled and start with cold water.
 
 ```bash
-# Run just the placement from the recorded raised grip.
-./prometheus --execute --policy local --headless --only-task 2 \
-  --resume demo/workflow/checkpoints/01-pick_up_mug.json
-
-# Resume the rest of the sequence with Astra from the boiling-water state.
-./prometheus --execute --start-at 5 --resume demo/workflow/checkpoints/04-wait_for_boil.json
-
-# Test the final handoff alone with the filled mug in the right hand.
-./prometheus --execute --policy local --only-task serve_coffee \
-  --resume demo/workflow/checkpoints/08-pick_up_coffee.json
+./prometheus --execute --turn-on-kettle --wait-for-boil --no-preboiled-kettle
 ```
 
-With no explicit start, the first eligible task follows the checkpoint. A requested start at or before the saved task is invalid. The simulator restores the integration state, control targets, contacts, camera landmarks, heater and liquid state. The [loader](../task_checkpoint.py) checks the checksum, scene, compiled model and MuJoCo version. Use the same scene options that created the file. Regenerate the samples locally with the offline profile if the model changes.
+The [task 3 example](../right_switch.py) guides Astra to move the right hand above the upper grip, press the button with the middle fingertip, then lift and withdraw. The simulated heater requires fingertip contact and actual button travel. Task 3 checks that heating started and the button was released. Task 4 waits for automatic cutoff. The [switch geometry](../kettle_switch.py) approximates the scaled model and has not been measured on the physical appliance.
 
-Every run prints a new directory in `runs/`. A simulated workflow writes `report.json`, `checkpoints/NN-task.json`, per-round command records and optional Astra evidence in `decisions/` and optional `head.mp4`. The recording samples simulated time at 10 Hz and includes task boundaries. Inference delays do not advance physics. The [dedicated RGB-D pickup trial](shared-pickup.md) uses a different fixture for transfer experiments. Use task 1 of the full scene to generate checkpoints for task 2.
+### Go from mug placement to kettle pickup in simulation
+
+Keep tasks 1, 2 and 5–9 enabled. Set `tasks.turn_on_kettle` and `tasks.wait_for_boil` to `false` and `scene.preboiled-kettle` to `true`. For a single run with the other tasks enabled, use
+
+```bash
+./prometheus --execute --no-turn-on-kettle --no-wait-for-boil --preboiled-kettle
+```
+
+At **Init tasks**, the simulator runs the kettle's thermal model to automatic cutoff. The water then cools during motion and planning. Task 5 still requires evidence that the kettle is hot, upright and seated with the heater off. Task 6 requires a verified grasp and lift.
+
+The [task 5 example](../right_kettle.py) approaches from the robot's right with straight fingers, even when the hand has just released the mug. Astra gets a new image and contact readings above the handle before descent and another observation after closing the grasp. The switch motion is optional for this approach.
 
 ## One device per run
 
+After [installing Isaac Sim](isaacsim.md), change only `simulator: mujoco` to `simulator: isaacsim` in the active profile. The flag `--simulator mujoco` or `--simulator isaacsim` overrides that choice for one session. A missing simulator dependency stops startup.
+
+Use `--real_robot true` explicitly on the command line for a physical connection. YAML alone cannot select live hardware. Check the resolved arm positioning and pickup settings before connecting. On hardware, both `--enable-poses` and `--execute` require the [local camera calibration and measured bench](real-robot.md#private-station-files) and reject `--calibration` and `--bench` overrides. The following previews open no device.
+
 ```bash
-# Both commands preview the same selection offline.
 ./prometheus --start-at 2 --list-stages
-./prometheus --start-at 2 --real_robot true --list-stages
+./prometheus --simulator isaacsim --execute --list-stages
+./prometheus --real_robot true --start-at 2 --list-stages
+./prometheus --real_robot true --only-task 1 --show-config
 ```
 
-The device defaults to MuJoCo. Use `--real_robot true` on the command line for the whole physical session. A YAML file alone cannot authorize a connection. `--sim` or `--real_robot false` selects simulation. A device change preserves the selected tasks and execution request. Check `--show-config` first, especially with a profile that enables execution. `--no-execute` disables supervised pickup execution. `--enable-poses` opens a separate physical preparation session and excludes execution.
+| Setting | Available actions |
+| --- | --- |
+| `--no-execute --no-enable-poses` | Read-only observation. Task 1 preview requires a measured initial posture. |
+| `--enable-poses` | Direct arm commands, active holds and a task 1 preview. Requires task 1 without a checkpoint and excludes `--execute`. |
+| `--execute` | Arm positioning followed by the selected sequence, subject to available I/O and measured prerequisites. The current physical adapter supports task 1 only. |
 
-**Physical capabilities.** Read the [operator guide](real-robot.md) first. Only task 1 has a physical motor controller. A single-task physical pickup opens the shared RGB-D station. With multiple tasks and execution enabled from task 1, a local operator must authorize the pickup. After the raised hold the controller requests a latched stop. This may reduce grip. Check the mug again. A valid measured reference and confirmed stop are required before the writable station closes and a separate read-only console opens. Each station prints its own URL and output directory. There is no automatic rearm.
+A fresh execution can start later on an instrumented adapter only with empty hands at the initial pose and an independently prepared bench that already satisfies the previous task’s result. A later start cannot recreate a held mug or kettle. The cold default scene supports only `pick_up_mug` as a first task. On physical hardware, selecting a later start provides read-only observation. Review the [physical operator guide](real-robot.md) before using the DGX.
 
-A physical sequence starting later, or a multi-task run with execution disabled, observes externally performed tasks. The operator must confirm the actual start and completion of each task. The [observer](../task_hardware.py) checks live RGB-D, joints and IMU. It labels externally confirmed results `observed`. The current bridge lacks left-hand feedback and the real switch differs from the simulated fixture. The observer issues no motor commands and cannot independently establish the grip, water temperature or coffee volume.
+## Resume a simulation
 
-For a physical restart, use `--start-at` with a locally verified starting state, or `--resume` with the physical observation of the immediate predecessor from the same station. A reference provides a comparison with fresh readings. It never populates motor targets. The two checkpoint formats are incompatible. There is no automatic fallback to simulation. Physical sessions require the console even with `--headless`, which prints the private URL without opening a browser.
+All adapters use `prometheus-observation/1` references. A checkpoint contains a timestamp, camera intrinsics and depth digests, stop status and measured pose. A verified lift uses source `supervised_hold` with `stop_latched: false`. Subsequent instrumented tasks use `instrumented_hold`. The reader also accepts earlier `supervised_pickup` references recorded with the stop latched.
 
-## Where decisions and measurements come from
+**Resume is read-only.** A checkpoint cannot restore physics, replay targets, grant motion or recreate a grasp. Each simulator starts a fresh scene. For example, a saved raised-grip reference will fail comparison against the rest pose.
 
-The [Astra planner](../task_policy.py) receives a head image, upper-body joint angles and rates, wrist targets and measurements, sensor feedback and the current goal. It proposes numerical commands and receives another observation after each batch. The local controller checks the plan, guards contact and evaluates the resulting state. The [web console](../demo/primitives/console.png) shows each requested batch under **Policy decisions**. See the [primitive catalog, adapter contract and experiment records](primitives.md).
+For a previously recorded observation, replace the example directory below with the actual path. Use the command only if the live scene and posture already satisfy the entry condition.
 
-Use `--list-primitives` to inspect capabilities. The YAML `primitives` list or `--primitives pose,hand,shift,hold` restricts them. The full-scene Astra policy receives [numerical demonstrations](../coffee_examples.py) by default. Use `--no-examples` to omit the sequence and `--max-decisions N` to bound calls to the planner per goal. Localization calls are separate. Astra mode requires a Codex CLI session with access to `gpt-6.3-astra`. It uses head RGB and calibration for visual landmarks. Local mode uses the overhead camera and deterministic examples through the same primitive interpreter. It makes no model calls.
+```bash
+./prometheus --only-task 2 --resume runs/sim-coffee-EXAMPLE/checkpoints/01-pick_up_mug.json
+```
 
-The [current simulation](../demo/primitives/coffee.json) used 24 planning decisions and five head-camera localization calls. It finished with 99.95 mL in the mug. The simulator uses accelerated heating, simplified flow and a fixed pelvis. Its spill measurement concerns the modeled flow and does not measure sloshing during transport.
+The checkpoint must match the backend, station and immediate predecessor of the first selected task. The operator checks the scene and the controller compares fresh measurements against the reference. An explicit resume cannot skip an intermediate result. For an independently established starting condition without a file, see the restrictions on `--start-at` above. Older full-scene simulation snapshots are incompatible.
 
-### Earlier checkpoint and video reference
+## Logs and timing
 
-The reference run finished in 63.01 simulated seconds with 98.24 mL in the mug and 0 mL of modeled spill. The [report](../demo/workflow/report.json) and [nine decisions](../demo/workflow/decisions.json) come from the Astra run. The [video](../demo/workflow/head.mp4) comes from an offline repeat with byte-identical checkpoint files at all nine boundaries. The report's `error_mm` measures distance from the filter axis, which increases when the mug is served. The final check uses the serving target, by default `[0.315, -0.335]` meters with X forward and Y left. Override it with `--serve-xy X Y` in simulation.
+The launcher prints `runs/sim-coffee-…` or `runs/real-coffee-…`. The directory contains `events.jsonl`, the final `report.json`, `checkpoints/NN-task.json` for recorded tasks and any [task 1 evidence](shared-pickup.md#evidence-and-limits). For later tasks, inspect the numbered decision folders under the task key. The files include the submitted observation, prompt, model reply and any execution progress. Keep the URL, captures, reports and calibration private.
+
+The amber **Thinking · mm:ss** timer measures the current Astra request. Inference can take longer than the motion itself. The controller runs its servo locally. Both simulators continue sampling while the operator or Astra considers an observation. With `--video`, `head.mp4` records fresh head frames at up to 10 Hz, including waits when frames are available. Camera gaps are omitted. Use Ctrl+C in the terminal to close an idle console after reviewing the results.

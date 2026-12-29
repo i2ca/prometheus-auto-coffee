@@ -176,8 +176,10 @@ def test_import_nominal_d435i_mount_offline(head_mount):
     x = cam.position[0] + (cam.position[2] - z) / np.tan(0.8)
     np.testing.assert_allclose(cam.unproject([320, 240], z), [x, 0.015])
     args.execute = True
-    assert planning_issues(args, frame, telemetry=True) == ["D435i supports Shadow mode only"]
-    with pytest.raises(ValueError, match="ZED"):
+    assert "raw depth" in planning_issues(args, frame, telemetry=True)[0]
+    frame.depth_png = "available"
+    assert "measured camera mount" in planning_issues(args, frame, telemetry=True)[0]
+    with pytest.raises(ValueError, match="measured camera mount"):
         projector(args, q, frame)
     frame.intrinsics["cx"] += 1
     with pytest.raises(ValueError, match="match live intrinsics"):

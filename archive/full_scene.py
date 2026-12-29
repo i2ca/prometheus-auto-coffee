@@ -1,4 +1,4 @@
-"""Full coffee-scene adapter. Continue from measured contacts or a MuJoCo checkpoint."""
+"""Historical full-scene benchmark for reproducing recorded results in offline tests."""
 
 from pathlib import Path
 from time import monotonic
@@ -19,7 +19,7 @@ from vision import detect
 class SimTasks:
     def __init__(self, options, folder, cancelled, publish, notify=lambda event: None):
         self.notify = notify
-        self.options = options
+        self.options = options = {"human-kettle": False, "serve-xy": None, "policy": "astra"} | options
         self.folder = Path(folder)
         self.cancelled = cancelled
         self.publish = publish

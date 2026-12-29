@@ -1,43 +1,48 @@
-# One Astra pickup controller for MuJoCo and Prometheus
+# Shared control for MuJoCo, Isaac Sim and Prometheus
 
-[Six-command simulation record](../demo/primitives/pickup.json) · [Head video](../demo/primitives/pickup.mp4) · [Astra review frames](../demo/primitives/pickup-review.png) · [Primitive protocol](primitives.md) · [Physical operator guide](real-robot.md)
+[Workflow](workflow.md) · [Primitive protocol](primitives.md) · [Physical operator guide](real-robot.md) · [Prompts](../prompts/README.md)
 
-Use `./prometheus pickup` to develop and calibrate task 1 on either device. The right hand grasps an empty mug and lifts it. **The last commanded pose keeps the mug raised and the fingers closed.** After a one-second hold, the station requests a latched stop. It sends no lowering, release or retraction commands. The latch ends active control and the mug can slip or fall. Verify the actual grasp before considering another task.
-
-The default `./prometheus` opens the [nine-task workflow](workflow.md). Task 2 places a raised mug under the filter. MuJoCo can execute all nine tasks. On Prometheus, only task 1 has a motor controller. Tasks 2–9 record operator observations of externally completed actions. A multi-task physical run with execution disabled is read-only. If the run starts at task 1 with `--execute`, the supervised station closes after a confirmed stop and a valid measured reference. A [new read-only console](real-robot.md#observe-task-boundaries) then handles the remaining tasks. For pose preparation, use `--enable-poses` separately and restart without it before running the workflow.
+The [workflow](../workflow.py) uses the same state machine, web console, Astra requests and local control across all three adapters. `--only-task 1` limits the run to the empty mug. For tasks 2–9, the controller needs bilateral hand commands and instrument readings from the bench. Both simulators supply these. The current physical adapter can hold the mug after task 1 and blocks further task motion.
 
 ## Try it on the simulator
 
-After [installation](../README.md#run-from-a-fresh-clone), run from the repository root with an authenticated Codex CLI and access to `gpt-6.3-astra`.
+After [installation](../README.md#run-from-a-fresh-clone), inspect the selection and choose one session. Both simulators start at rest. Add `--simulator isaacsim` to the commands below to try the [optional Isaac Sim adapter](isaacsim.md).
 
 ```bash
-./prometheus pickup --sim --execute --guide --review --video
+./prometheus --execute --list-stages
+
+# Arm positioning and a read-only task 1 preview.
+./prometheus --only-task 1 --enable-poses
+
+# Supervised lift with optional approach guidance and review.
+./prometheus --only-task 1 --execute --guide --review --video
+
+# All enabled tasks in config.yaml.
+./prometheus --execute
 ```
 
-For the same supervised trial using YAML, run `./prometheus pickup --config config/pickup-sim.yaml`. The `pickup` command selects this station. Omitting it selects the nine-task workflow with only the tasks enabled by that profile. Use `--show-config` to inspect the effective settings before starting. See [workflow configuration](workflow.md) for task selection and device changes.
+1. Open the full private **Operator console** URL if needed. Check **SIM**, **Live**, the measured arm position and the workspace. Each button requests its action directly. Complete the workspace checks before clicking.
+2. Check both hands and the path, then select **Move to initial pose**. Supervise the motion and subsequent hold. To test the reverse direction, select **Return to rest pose**. Move back to the initial posture before continuing. See [arm positioning](#arm-positioning).
+3. With `--level-table`, enter the independent measurement before starting. From the measured initial posture select **Init tasks** once. This requests localization and planning with an authenticated Codex CLI and `gpt-6.3-astra`. Without execution permission, the task 1 preview ends after planning.
+4. **With execution enabled, motion starts automatically after validation.** Keep the original tab open while Astra processes observations. Supervise the grasp, the lift and every subsequent move. Check the actual grasp visually, since the mug can slip even with closed fingers.
+5. The controller checks opposing pressure and fresh stationary evidence automatically in the raised hold. It advances through selected tasks without a separate confirmation. Follow the [task rows](workflow.md#state-transitions) to see which result is being checked.
+6. Keep supervising during **Active hold**, even after the last task passes or a prerequisite blocks progress. Select **Stop robot** or press Escape with the console focused, then verify the stop. A stop can release a held object. The controller never automatically rearms.
 
-1. Check **MuJoCo · Simulated pickup** in the local browser. If the browser does not open, use the entire private **Operator console** URL printed in the terminal.
-2. Select **Plan pickup with GPT-6.3**. Inspect the marked rim, table, sensor feedback and proposed sequence of six commands. **Locate mug** alone only previews a detection.
-3. At **Ready**, tick the confirmation and click **Start simulated pickup** once within 30 seconds. Keep the tab focused. Escape or **Stop simulation** ends the trial. Losing focus or the heartbeat can stop it.
-4. Wait for the stop and optional review. Inspect the result, then use Ctrl+C in the terminal to finalize the recording and independent simulation measurements. Start a new process for another trial.
-
-To change the starting position and exercise the depth and IMU table alignment used on the DGX, run the following. Enter **58** in the independent table measurement field for this simulated fixture only.
+For read-only observation, use `./prometheus --only-task 1 --no-execute --no-enable-poses`. A preview requires an already established initial pose. To test a different initial placement and the independent table-height check, start a fresh simulated session.
 
 ```bash
-./prometheus pickup --sim --execute --guide --review --video --level-table --cup .310 -.170
+./prometheus --only-task 1 --execute --level-table --cup .260 -.065
 ```
 
-`--cup X Y` gives the simulator a position in pelvis meters, X forward and Y left. The default is (0.330, −0.190). The planning code has to find the mug again in the image. An unreachable placement can yield a detection without an executable plan.
+`--cup X Y` specifies a simulated starting point in meters, X forward and Y left. The [default layout](workflow.md#right-handed-layout) puts the mug at (0.265, −0.055). The adapter places the mug. The planner must locate it from the camera on every attempt. A visible mug may be unreachable. For the current simulation fixture only, the tabletop is **58 mm** above the pelvis. In an actual trial the operator must measure this difference independently.
 
-| Session | Command |
-| --- | --- |
-| List the supervised MuJoCo primitives offline | `./prometheus pickup --sim --list-primitives` |
-| List the supervised Prometheus primitives offline | `./prometheus pickup --real_robot true --list-primitives` |
-| Preview the selection without connecting to any device | `./prometheus pickup --real_robot true --list-stages` |
-| Simulated camera and planning | `./prometheus pickup --sim` |
-| Physical camera and planning on the DGX, when authorized | `./prometheus pickup --real_robot true` |
+## Arm positioning
 
-The default device is **MuJoCo**, including with `--execute`. Physical I/O requires explicit `--real_robot true` on the command line (`--real` remains a legacy alias). A YAML file alone cannot authorize a hardware connection. A profile can enable execution or presets, so check the resolved settings before selecting Prometheus. Use the shipped defaults for read-only Shadow. Keep simulator fixtures such as `--cup` separate from measured station files. There is no fallback between devices. In this pickup station, `--headless` suppresses browser launch and still requires the web operator.
+The [trajectory planner](../pose_motion.py) and [50 Hz controller](../initial_pose.py) run locally for all adapters. From a measured rest or initial posture, the arms move together. Each hand passes near pelvis height, approximately level with the pelvis in the forward direction, with the hands spread to opposite sides. From rest, the arms then rise out to the sides before crossing the table edge. On return they withdraw above the table before descending past the pelvis. The controller checks the full path against a table model, robot geometry and an aligned depth observation before motion. The controller holds the measured waist position, leaves SDK joint 20 passive and sends no finger commands. Neither moving nor holding an arm requests Astra.
+
+The table model assumes its nearest edge is at least 120 mm forward of the pelvis origin. Check this distance independently. Verify that both hands are empty and open and inspect the full route, including roughly 0.7 m to either side of the pelvis and the forward workspace. These dimensions describe the workspace to inspect. The actual swept volume depends on the measured robot, hands and setup. The head camera cannot see every obstacle. The physical route remains unverified. Hardware sessions with `--enable-poses` or `--execute` require local calibrated camera and measured bench profiles and reject overrides. See the [DGX checks](real-robot.md#initial-pose-on-prometheus).
+
+The first arm command starts a continuous control session. **Holding** means the servo still commands both arms. Keep the original console tab open and connected through the move, the hold, planning and any subsequent return. Switching to the terminal or resizing the window leaves control active. The arm buttons request one direction at a time. In execution mode, **Init tasks** maintains the same supervision while control passes from the initial hold to the checked trajectory. The controller requests a stop if you select **Stop robot**, close or reload the page, lose the heartbeat or receive stale feedback. A control fault also requests a stop. Verify the latch before leaving the station. Use Ctrl+C to close an idle console.
 
 ## What Astra decides
 
@@ -46,13 +51,14 @@ The operator initiates a trial. Model calls use the [Codex CLI](../gpt_cli.py) a
 | When | Model input and authority |
 | --- | --- |
 | Locate | The head RGB image. Astra marks the mug rim. Local code refines the rim and checks depth, calibration and surface geometry. |
-| Plan | The same frame with the metric estimate, available depth fit, joint positions and velocities, IMU, pressure summaries and pickup limits. Astra returns `plan` with six numeric commands, or `stop` or `observe_again` with an empty command list. Up to two fresh observations can repeat localization and planning before motion. |
+| Plan | The same frame with the metric estimate, available depth fit, joint positions and velocities, IMU, pressure summaries and pickup limits. Astra returns `plan` with six numeric commands, or `stop` or `observe_again` with an empty command list. By default, up to two fresh observations can repeat localization and planning before motion. |
 | During approach with `--guide` | At 55% of the first approach, the station requests one decision from a new frame, current proprioception and the earlier target. Only `continue` permits closure. A veto, invalid reply, observation older than 10 seconds or missing approval at the first closing command stops the trial. The guide cannot change the path. |
-| After the confirmed stop with `--review` | Four head images with hand and arm measurements show the scene before motion, at finger closure, during the raised hold and after the stop. Astra reports `lift_observed`, `no_lift` or `uncertain`. The review is advisory and cannot trigger motion. |
+| Task 1 review with `--review` or on physical hardware | Four head images with hand and arm measurements show the scene before motion, at finger closure, during the planned hold and later with the same targets still active. Astra reports `lift_observed`, `no_lift` or `uncertain`. When review is enabled, only `lift_observed` permits completion. The physical adapter requires this review because it lacks the mug support sensor. Review cannot issue motion commands. |
+| Tasks 2–9 on an instrumented bench | A fresh head image, sensor feedback, requested result, permitted primitives, prior decisions and example batches. Astra can request motion, observe again, finish or stop. The controller verifies the result independently. |
 
 ## The six-command pickup profile
 
-Both adapters use the same [primitive protocol](primitives.md). The station requires all four operations `pose`, `hand`, `shift` and `hold`. If you configure an allowlist with `primitives` or `--primitives`, it must include all four. The general bounds printed by `--list-primitives` describe the protocol. The station applies the stricter [pickup limits](../pickup_primitives.py) below to every plan.
+Both adapters use the same [primitive protocol](primitives.md). Task 1 requires all four operations `pose`, `hand`, `shift` and `hold`. If you configure an allowlist with `primitives` or `--primitives`, it must include all four. The general bounds printed by `--list-primitives` describe the protocol. The station applies the stricter [pickup limits](../pickup_primitives.py) below to every plan.
 
 The measured mug base is the origin for wrist poses. X points forward, Y left and Z up in table axes. The table shows wrist offsets for the 70 mm mug. The local profile adjusts the lateral offset for the measured diameter. Each pose keeps the wrist upright at zero roll, pitch and yaw relative to the tabletop.
 
@@ -65,33 +71,54 @@ The measured mug base is the origin for wrist poses. X points forward, Y left an
 | 5 | `shift right table` | Translate the wrist by (0, 0, 55) mm after sustained opposing contact | 0.90 |
 | 6 | `hold both table` | Maintain the raised grasp and existing support posture with empty arguments | 1.00 |
 
-Astra chooses the duration of each of the first three poses within `limits.motion.pose_seconds`. The local planner enforces joint speed limits and scales each approach by the requested duration divided by the lower end of that range. The table shows the defaults, which permit up to 20% extra time. Closing and lifting can also take longer than the nominal values to satisfy local speed limits. The final hold lasts one second by default. The model cannot vary the order, wrist geometry, finger angles, contact threshold or lift distance.
+Astra chooses the duration of each of the first three poses within `limits.motion.pose_seconds`. The local planner enforces joint speed limits and scales each approach by the requested duration divided by the lower end of that range. The table shows the defaults, which permit up to 20% extra time. Closing and lifting can also take longer than the nominal values to satisfy local speed limits. The model cannot vary the order, wrist geometry, finger angles, contact threshold or lift distance.
 
-The station validates the entire batch and computes the trajectory before offering a start button. It checks that the proposal still matches the plan at confirmation and again before motion. The local 50 Hz loop tracks targets, checks geometry, joint feedback, camera freshness, operator heartbeat and opposing finger pressure, and requests a stop on failure. It monitors contact throughout the lift and hold. The loop never waits for the model. A guide decision cannot override any local interlock or restart a stopped trial.
+Step 6 requests a one-second steady interval. At its end, the local servo maintains the exact final arm and hand targets, with gravity compensation based on current measurements. This continues through review, verification and the task boundary without another model command. The browser heartbeat and all control checks remain active.
+
+The station validates the complete batch and computes the trajectory before authorizing motion. It rechecks the approved proposal, measured posture and scene before moving. The local 50 Hz loop tracks targets, checks geometry, joint feedback, camera freshness, operator heartbeat and opposing finger pressure, and requests a stop on control failure. It monitors contact throughout the lift and hold. The loop never waits for the model. A guide decision cannot override a local interlock or restart a stopped trial.
+
+## From the raised mug to serving
+
+The [sequence controller](../sequence_control.py) starts from the commanded lift endpoint. While Astra decides, the servo continues sending those targets. The controller checks the result of the preceding task before each new goal, including across a disabled task.
+
+- During placement, the right hand keeps its grasp until the stand supports the mug. Astra receives the [rim offset from the filter axis](head-vision.md#task-2-placement-target) at each decision. Completion requires visual centering, stand support, positive scale load, an upright empty mug, unloaded pads and right wrist clearance.
+- During heating, the controller monitors seating, switch travel and heating state. A `wait_until` request for `boiled` watches for automatic cutoff. From a cold start, expect about 268 seconds of simulated heating. The instrumented bench allows up to 360 seconds for a sensor wait. The console must continue sending heartbeats throughout.
+- The right middle finger presses the [button on top of the handle](head-vision.md#task-3-power-button-and-original-kettle-base). For pickup, the hand approaches from the right with the thumb clear of the button. The fingers then wrap through the handle. For tasks 5–7, `limits.motor.handle_closure_fraction` defaults to 1.0 because the handle bar is narrower than the mug. Mug tasks retain `hand_closure_fraction` at 0.85. Both profiles respect the configured joint ranges, speed and tracking limits. The controller uses the handle load, seating and attitude readings. Delivery checks include received volume, flow and spillage. The controller checks seating before changing finger targets to release the kettle.
+- After drainage, opposite pads must contact the filled mug during transport. The final check uses support at the serving position, an upright mug, unloaded pads and measured delivery.
+
+If an instrument or prerequisite is absent, a model reply cannot supply it. Read the [primitive decision cycle](primitives.md#decision-cycle) for details.
 
 ## Where to make changes
 
-- [config.yaml](../config.yaml) defines the [pickup limits](real-robot.md#configure-pickup-limits) used by the station and the I/O adapters.
-- [task_machine.py](../task_machine.py) defines the ordered tasks and their required results. [task_hardware.py](../task_hardware.py) records measured references and checks fresh observations on Prometheus. A physical reference cannot replay a pose or prove continued grip.
-- [robot_io.py](../robot_io.py) pairs a head camera and a body once at startup. [robot_signals.py](../robot_signals.py) defines the timestamped RGB-D frame, 43 joint positions and rates in engine order, IMU, 9 × 12 Dex3 pressure array, health flags and common command limits.
-- [real.py](../real.py) owns the shared station and operator authorization. [real_policy.py](../real_policy.py), [approach_check.py](../approach_check.py) and [pickup_review.py](../pickup_review.py) define model decisions. [motion_control.py](../motion_control.py) interprets the primitives. [real_motion.py](../real_motion.py) maps targets into the measured table orientation and plans and executes from measured joints. These files serve both devices despite the historical names.
-- [sim_camera.py](../sim_camera.py) and [sim_body.py](../sim_body.py) implement the MuJoCo sensors and actuators. [real_camera.py](../real_camera.py) and [real_bridge.py](../real_bridge.py) implement Jetson I/O. Hardware-specific presets are available only through the physical adapter.
-- [test_robot_io.py](../test_robot_io.py) replays identical measurements, calibration and model replies through both adapters without contacting hardware. It compares the serialized policy input and motion plan byte for byte. [test_sim_body.py](../test_sim_body.py) checks measured mug height at the end of a contact lift and tests a missed grasp.
+| Component | Responsibility |
+| --- | --- |
+| [Machine](../task_machine.py), [workflow](../workflow.py), [observations](../task_hardware.py) | Enforce task order, continued holds and measured checkpoints. |
+| [Station](../real.py), [policy](../real_policy.py), [guide](../approach_check.py), [review](../pickup_review.py) | Coordinate live observations, model decisions and operator commands. The historical `real_` filenames also serve simulation. |
+| [Local interpreter](../motion_control.py), [lift servo](../real_motion.py), [arm planner](../pose_motion.py), [positioning servo](../initial_pose.py) | Validate commands, solve IK, retime trajectories, enforce contact and motion limits and supervise position changes. |
+| [Goal planner](../task_policy.py), [sequence controller](../sequence_control.py), [IK](../sequence_ik.py) | Supply feedback and examples to Astra for tasks 2–9, check entire batches and supervise both hands. |
+| [Signals](../robot_signals.py), [limits](../config.yaml) | Define the common sensor and target checks. See the [configuration guide](real-robot.md#configure-pickup-limits). |
+| [Robot I/O](../robot_io.py), [simulator registry](../simulators.py) | Pair one camera and body, bind calibration and carry arm targets, gravity compensation and stop requests. A future simulator must implement this interface. |
 
-For a new maneuver, add the observation, bounded decision and feedback checks to the shared controller. Keep device-specific calibration, packet formats and dynamics in the adapters. Do not use simulated object coordinates in the controller.
-
-Run `./prometheus test test_sim_body.py -k station` offline. The tests regenerate RGB-D observations and physics, replay archived localization and guide approval, and supply a synthetic six-command proposal and review. A second case injects a guide veto before closure. The station rejects the earlier high-level policy format. No live model or physical robot is involved.
+The controller consumes timestamped head RGB-D, 43 joint positions and rates, pelvis IMU, the 9 × 12 right Dex3 pressure array, thermal channels and bridge status. The physical bridge supplies no left Dex3 telemetry. Its corresponding slots remain zero-filled. An instrumented adapter supplies left finger angles through the separate bench interface. New maneuvers need shared sensing, bounded commands, local checks and independent verification. Keep placement, packet formats, rendering and dynamics in the I/O adapters.
 
 ## Evidence and limits
 
-The [current MuJoCo trial](../demo/primitives/pickup.json) used a synthetic RGB-D scene with the mug at (310, −170) mm and the tabletop 58 mm above the pelvis. Astra requested 0.90, 1.00 and 1.08 seconds for the three approaches. The guide returned `continue` and the review reported `lift_observed`. Independent MuJoCo measurements show **48.766 mm of mug lift at the final sample**, also the peak, and 2.036 seconds above 40 mm. The 55 mm request refers to wrist travel. The mug moves through finger contact.
+Both the [MuJoCo](../sim_body.py) and [Isaac Sim](isaacsim.md) adapters provide [aligned RGB-D with synthetic depth noise](../sim_camera.py), fixed-base dynamics and pressure estimated from pad normal forces. The mug is a free body moved by contact. The table also carries the filter, kettle, base and coffee container. Each simulator models the switch, heater, scale, handle sensors, fluid transfer and drainage. The controller reads the same scalar signals from [MuJoCo](../sim_appliance.py) or [Isaac Sim](../isaac_sensors.py). Ground-truth geometry stays in the adapter for offline checks. Heating and flow are approximations. Fluid transfer does not update rigid-body masses. The simulated handle button approximates the location on the real appliance. Its dimensions, travel and spring force remain unverified on hardware.
 
-The [archived head video](../demo/pickup/head.mp4) and [four review frames](../demo/pickup/review.png) come from an earlier trial using the [previous policy format](../demo/pickup/policy-reply.json). Its [separate measurements](../demo/pickup/simulation-metrics.json) show 48.82 mm of final lift. Neither simulation establishes how long a physical grip will last.
+[Simulated telemetry](../sim_telemetry.py) supplies casing and winding readings for each of the 17 monitored waist and arm motors, along with the corresponding per-motor averages. The model starts at 25 °C and estimates heating and cooling from actuator effort and speed. It exercises the shared thermal interlock.
 
-The simulated mug is a free body, 70 mm across and 83 mm high. Motion comes from contact with the fingers. The model fixes the pelvis, constrains the passive left wrist, approximates finger friction and pressure from normal forces, and holds motor temperatures at 25 °C. Its synthetic depth noise, camera mount and 2 kPa contact threshold are simulation assumptions. Hardware performance, slip, heat and timing require separate evaluation.
+The [simulated Dex3 drive](../sim_dex3.py) applies the v3 firm-grip settings from the [Jetson launch script](sources.md#current-io-adapters) after the shared command limits. Each hand has seven additional pairs of synthetic thermal readings used internally by the drive. The proportional torque ceiling falls after sustained load and as a finger motor warms. Verify the installed bridge settings independently. On a stop, the simulated bridge holds measured angles on the previously commanded channels and removes arm feedforward. It sends no opening or lowering command. Gravity can reduce elevation and contact.
 
-Both devices log to the printed `runs/sim-*` or `runs/real-*` directory. In the successful `capture-NN/`, compare `policy-request.json` (observations and limits), `policy-reply.json` (Astra's proposal) and `plan.json` (accepted `primitives`, retimed segments and joint targets). Optional decisions appear in `approach-reply.json` and `review-reply.json`. Each new observation uses a separate capture directory.
+Both simulators start with the arms at rest and the stop circuit released. The fixed base approximates waist stabilization. The simulation omits physical startup, balance recovery, network timing and rearming. The assumed thermal constants, synthetic pressures, modeled passive wrist and camera geometry cannot validate physical temperatures, grip stability or collision clearance.
 
-After a trial, inspect `hand-heights.json`, `motion.npz` and optional `head.mp4` in the run directory. The trace includes elapsed seconds, phase, joint feedback, IMU, raw pressure, contact deltas and requested right arm, finger and gravity targets before adapter limits. Only simulation writes `simulation-metrics.json` at session close. These measurements never feed back into planning.
+The [physical camera](../real_camera.py) and [bridge](../real_bridge.py) read the Jetson services. Each adapter validates its own camera and bench profile against the shared checks. The simulators share a separate synthetic contact record matching the default 1.922 kPa threshold. The physical adapter requires its own measured, operator-confirmed record before enabling a lift. Never copy simulator calibration or motor targets to the DGX.
 
-For transfer, use the same revision on the DGX and keep its measured `config/local/` files private. Compare observations and plans first with `./prometheus pickup --real_robot true`. Follow the [supervised procedure](real-robot.md#one-supervised-trial) before any separately authorized motion. The new guidance and review have only been tested in simulation. Never replay simulated motor targets on the G1.
+Use the directory printed by the launcher to compare observations and decisions.
+
+- `capture-NN/` contains the observation and available model artifacts. Compare `policy-request.json`, `policy-reply.json` and `plan.json` to inspect the proposal and accepted trajectory. Optional decisions appear in `approach-reply.json` and `review-reply.json`.
+- `motion.npz` and `hand-heights.json` record available servo evidence and encoder-based heights. `--video` records the head stream to `head.mp4`.
+- When the MuJoCo execution session closes, `simulation-metrics.json` records independent mug displacement if samples are available. Compare `last_controlled_displacement_mm` with `final_displacement_mm` to distinguish the raised hold from the position after the latch. This file never feeds planning or checkpoint decisions.
+
+The [archived six-command trial](../demo/primitives/pickup.json), [head video](../demo/primitives/pickup.mp4) and [review frames](../demo/primitives/pickup-review.png) document an earlier synthetic experiment. The 55 mm request is wrist travel. Actual mug displacement depends on contact.
+
+Run offline checks with `./prometheus test test_robot_io.py test_sim_body.py test_task_hardware.py`. These tests compare model inputs and plans from identical sensor data, exercise MuJoCo contact and check task transitions without reaching the physical robot. For hardware transfer, start with [read-only observation](real-robot.md#open-the-console) and follow the [supervised procedure](real-robot.md#one-supervised-trial) only when separately authorized.

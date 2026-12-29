@@ -37,8 +37,6 @@ class Capture:
 
 @dataclass(frozen=True)
 class Workspace:
-    mug_x_m: tuple[float, ...] = (0.265, 0.39)
-    mug_y_m: tuple[float, ...] = (-0.255, -0.115)
     table_z_m: tuple[float, ...] = (-0.1, 0.02)
     shadow_max_table_z_m: float = 0.06
     level_table_z_m: tuple[float, ...] = (-0.1, 0.06)
@@ -93,6 +91,7 @@ class Motor:
     hand_min_rad: tuple[float, ...] = (0, -0.92, -1.74, 0, 0, 0, 0)
     hand_max_rad: tuple[float, ...] = (0, 0.724312, 0, 1.57, 1.74, 1.57, 1.74)
     hand_closure_fraction: float = 0.85
+    handle_closure_fraction: float = 1.0
     arm_speed_rad_s: float = 0.25
     hand_speed_rad_s: float = 1.0
     max_step_s: float = 0.05
@@ -283,6 +282,8 @@ def _checked(path, value, default):
         return tuple(value)
     if not _number(value) or (type(default) is int and type(value) is not int):
         raise ValueError(f"{path}: expected a finite {type(default).__name__}")
+    if path.endswith("_closure_fraction") and value > 1:
+        raise ValueError(f"{path}: cannot exceed the configured joint range")
     if value < 0 and path != "limits.workspace.shadow_max_table_z_m":
         raise ValueError(f"{path}: expected a nonnegative value")
     if value == 0 and (

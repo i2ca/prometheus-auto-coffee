@@ -1,14 +1,14 @@
 # GPT-6.3 Astra prompts
 
-Each `.txt` file supplies the instructions for one kind of model request. The nine coffee tasks share the same planner. [Task definitions](../task_machine.py) supply the current goal, entry condition and expected result. The [planner](../task_policy.py) adds the available primitives, measurements, decision history and optional demonstrations at each step.
+The shared workflow uses the same localization, mug planning, optional approach and review prompts on both devices. Task 1 has one approved command envelope. For [tasks 2–9](../task_machine.py) on an instrumented bench, Astra chooses primitives from live feedback and checks the result after each batch. The [right-handed layout](../docs/workflow.md#right-handed-layout) uses numerical examples for the [mug](../right_skills.py), [switch](../right_switch.py) and [kettle](../right_kettle.py). Only model responses can request motion. The validator restricts manipulation to the right hand.
 
 | Template | When Astra receives it | Caller |
 | --- | --- | --- |
-| [plan_motion_primitives.txt](plan_motion_primitives.txt) | Choose a batch of movements, observe, finish or stop for the current goal. Also used by the wrist experiment. | [task_policy.py](../task_policy.py) |
+| [plan_motion_primitives.txt](plan_motion_primitives.txt) | Choose a batch of movements, observe, finish or stop for the current goal. Used for tasks 2–9 and the historical coffee and [wrist](../archive/wrist_experiment.py) experiments. | [task_policy.py](../task_policy.py) |
 | [localize_landmarks.txt](localize_landmarks.txt) | Locate requested features such as the mug rim in one head image. | [head_vision.py](../head_vision.py) |
 | [plan_mug_pickup.txt](plan_mug_pickup.txt) | Propose six constrained primitives, request another observation or stop at the supervised RGB-D station. | [real_policy.py](../real_policy.py) |
 | [check_grasp_approach.txt](check_grasp_approach.txt) | Check the open-hand approach before finger closure when guidance is enabled. | [approach_check.py](../approach_check.py) |
-| [review_mug_pickup.txt](review_mug_pickup.txt) | Assess whether the mug stayed raised after a confirmed stop when review is enabled. | [pickup_review.py](../pickup_review.py) |
+| [review_mug_pickup.txt](review_mug_pickup.txt) | Assess whether the mug remains raised during the active hold when review is enabled or the adapter lacks a mug support sensor. | [pickup_review.py](../pickup_review.py) |
 | [inspect_scene.txt](inspect_scene.txt) | List visible objects in a read-only scene inspection. | [scene_vision.py](../scene_vision.py) |
 | [select_legacy_coffee_action.txt](select_legacy_coffee_action.txt) | Choose one command and target in the earlier five-stage simulation. | [policy.py](../policy.py) |
 

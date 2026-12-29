@@ -6,8 +6,8 @@ import platform
 import re
 import shutil
 import signal
-import time
 import subprocess
+import time
 from pathlib import Path
 
 MODEL = "gpt-6.3-astra"
@@ -34,12 +34,12 @@ def resolve_codex() -> str:
             return str(installed[max(installed)])
     raise FileNotFoundError(
         "Codex CLI was not found on PATH or in the OpenAI VS Code extension. "
-        "Install Codex CLI and run 'codex login', or use './prometheus local' offline."
+        "Install Codex CLI and run 'codex login'. Use './prometheus verify' for offline evidence."
     )
 
 
 def _interruptible(args, cancelled):
-    """Run only the simulator model request in its own process group."""
+    """Run the model request in its own process group."""
     with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, text=True, start_new_session=True) as proc:
         deadline = time.monotonic() + 150
@@ -51,7 +51,7 @@ def _interruptible(args, cancelled):
                 except subprocess.TimeoutExpired:
                     if time.monotonic() >= deadline:
                         raise
-            raise RuntimeError("Simulation cancelled")
+            raise RuntimeError("Model request cancelled")
         finally:
             if proc.poll() is None:
                 try:
@@ -84,7 +84,7 @@ def codex(cli, image, prompt, schema, *, cancelled=None):
         result = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=150)
     else:
         if cancelled.is_set():
-            raise RuntimeError("Simulation cancelled")
+            raise RuntimeError("Model request cancelled")
         result = _interruptible(args, cancelled)
     if result.returncode:
         raise RuntimeError(f"Codex failed ({result.returncode})\n{result.stderr[-700:]}")

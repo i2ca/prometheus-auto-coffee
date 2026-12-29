@@ -1,33 +1,46 @@
-# GPT-6.3 head-camera localization in the five-stage archive
+# GPT-6.3 head-camera localization
 
 [Setup](../README.md#run-from-a-fresh-clone) · [Head-mode recording](../demo/head/sequence.mp4) · [Episode report](../demo/head/report.json)
 
-For current runs and checkpoints, see the [nine-task workflow](workflow.md). To reproduce the archived head-camera experiments, use `head` with `--through` or `--stages` and omit `--config`. The standalone `locate` command only inspects an image.
+## Current nine-task workflow
 
-The head camera sees a perspective image of the workbench. The model identifies the requested landmarks in this image. For simulation, a calibrated camera and known utensil geometry turn these pixels into XY positions in meters. The motion controller follows the existing skills in a fixed order. The examples on this page run without robot hardware. See the [physical G1 guide](real-robot.md) for `--real_robot true`, live images, ZED distortion and measured waist transforms.
+From the measured initial pose, select **Init tasks** once. With `--execute`, this requests localization, planning and automatic execution of the enabled tasks. In preview mode, the same button can request a read-only plan for task 1. The [shared controller](shared-pickup.md) uses fresh head images, measured joints, calibration and aligned depth to check the mug rim before pickup.
+
+On an instrumented bench, [bench vision](../bench_vision.py) requests the landmarks needed by the selected tasks before the arms obscure them. Astra marks the filter ring and kettle switch as needed in one unmodified RGB image. The controller refines those pixels against local edges, projects them with the calibrated camera and measured table height, and checks that the robot stayed still. The resulting estimates are saved in `bench/estimate.json`.
+
+See [workflow and device limits](workflow.md) before testing. The physical adapter currently supports task 1 only.
+
+### Task 2 placement target
+
+The camera shows three marks while placing the mug. The console draws them over the live image. The model input, saved head images and video remain free of overlays.
+
+| Mark | Meaning |
+| --- | --- |
+| Orange diamond | Astra's original point on the upper filter rim, reprojected from the initial observation. |
+| Cyan crosshair | Desired center of the seated mug rim. The dashed line follows the edge-refined filter axis to the small circle at the center of the stand. |
+| Green dot | Last measured mug rim center. The dot appears only when the mug is upright on the stand and the edge fit succeeds. It disappears during motion. |
+
+Perspective puts the top of the filter, the mug rim and the base at different pixels. Compare the green dot with the crosshair. Both use the same horizontal plane, one measured mug height above the support. The target assumes a coaxial stand with an 80 mm disk whose top is 5 mm above the table. A different stand requires a new geometric calibration.
+
+Astra chooses **wrist** poses from the image, feedback and [numerical examples](../right_skills.py). The wrist stays offset from the center of the grasped mug. At decision boundaries the [controller](../sequence_control.py) sends the observed mug center minus the target in table axes, with positive X forward and positive Y left. The planner can request a correction before release. After withdrawal, the measured radial error must fit within the difference between the stand and mug radii, 5 mm for a 70 mm mug. An ambiguous or missing rim cannot confirm placement.
+
+To inspect a trial, compare `bench/estimate.json` → `grounds` with `place_mug_under_filter/NN/observation.json` → `measured.placement` and the commands in the adjacent `reply.json`. `error_xy_mm` is the signed error and `error_mm` its length. The independent MuJoCo audit in `simulation-metrics.json` is available only after the session ends.
+
+### Task 3 power button and original kettle base
+
+Both simulators place the power button on the upper end of the handle. The controller requests `switch` while the kettle is seated and upright. The model must identify a distinct actuator and report `mount: handle_top`. A handle landmark alone, a base control or an unknown mount cannot authorize this fit. Make sure the button is visible even if part of the lid is outside the image.
+
+The [nominal dimensions](../kettle_switch.py) come from the scaled handle model. The circular button has an 11 mm radius and its resting top face is 235 mm above the table. The [metric estimator](../head_vision.py) projects the proposed center onto that plane and fits the circle against RGB edges. The motion frame `switch` uses the fitted X and Y with its origin on the tabletop. Check `bench/reply.json` for the mount and visual evidence and `bench/estimate.json` for the original pixel, refined pixel, plane height, XY and edge support.
+
+With the handle pointing 30° back from the robot's right, adding (+41.5, +71.9) mm in table axes to the seated button's XY gives the original `kettle_base` center. Moving the kettle also moves the button. The controller keeps the original base reference for return. The same measurement is needed for pickup when tasks 3 and 4 are skipped. A different kettle or starting orientation requires its own calibration.
+
+The [offline MuJoCo test](../test_bench_vision.py) supplies a deliberately offset button pixel on a rendered head image. It checks that both the button and base estimates agree with the fixture within 1 mm per axis. This checks the geometry and edge fit. It does not establish live model recognition or physical accuracy.
+
+## Five-stage archive
+
+The earlier experiment below used a different camera and fixture. Its measurements and recordings describe that setup.
 
 ![GPT pixels on one simulated head-camera image. The labels were drawn after inference.](../demo/head/nominal.png)
-
-## Try it
-
-Run these from the repository root. Each command uses an authenticated Codex CLI account with access to `gpt-6.3-astra` and consumes model quota. New results go to individual folders in `runs/`.
-
-```bash
-# Inspect one simulated frame in a single model call.
-./prometheus locate
-./prometheus locate --cup .270 -.160 --filter-xy .390 -.028 --kettle .355 .178
-
-# Use one visual estimate to pick up a repositioned mug.
-./prometheus head --through 1 --cup .330 -.160
-
-# Reproduce the recording with a simulated human switching on the kettle.
-./prometheus head --video --stages 1,2,4,5
-
-# Run all five robot stages in a shifted layout. Use --headless to skip the window.
-./prometheus head --through 5 --video --cup .325 -.181 --filter-xy .337 -.018 --kettle .331 .152
-```
-
-With assisted heating, the controller skips the switch observation and makes four calls. With all five robot stages in `head` mode the five model calls locate the mug, the dripper and raised mug together, the switch, the kettle lid, and the dripper again. The three hand-relative actions use the existing wrist trajectory. Each required landmark must pass validation before its skill starts. The videos use external cameras for playback only. The archived `gpt --through 5` mode uses the overhead detector to mark targets and asks GPT to choose commands.
 
 ## Inspect a photograph
 
@@ -37,7 +50,7 @@ The following command sends the selected image to Codex. It runs no motion contr
 ./prometheus locate --image ../UnifoLM-WLA-Prometheus/lerobot-ext/wla/objetos_cafe/mesa_cafe.jpg
 ```
 
-This example assumes the team's WLA clone is next to this one. An absolute path to another RGB photograph also works. The output folder contains the unmarked input (`head.png`), the model request and response, `targets.png` with the original GPT points, and `measurements.json` with accepted and rejected targets. Simulation also produces `evaluation.json`. A supplied photo with no accepted targets or an incomplete simulation check returns a nonzero exit status.
+This example assumes the team's WLA clone is next to this one. An absolute path to another RGB photograph also works. The output folder contains the unmarked input (`head.png`), the model request and response, `targets.png` with the original GPT points, and `measurements.json` with accepted and rejected targets. A photo with no accepted targets returns a nonzero exit status.
 
 ### Results with recorded images
 
@@ -53,7 +66,7 @@ On the team's [640 × 480 ZED left head image](https://github.com/i2ca/UnifoLM-W
 
 ### Two different kettles
 
-The [team's equipment notes](https://github.com/i2ca/UnifoLM-WLA-Prometheus/blob/61afdd5525e1996dc859b378e3f00029b3f3c14d/lerobot-ext/wla/er1/conhecimento/mesa_do_cafe.md) locate the real power switch on top of the handle. The MuJoCo scene has a vertical plunger on the base. The detector requests a distinct visible actuator and its mount. In photos, `handle_top` labels a separate reference point. An observation of the handle never supplies a missing switch coordinate. The metric estimator rejects a handle-mounted switch because its height, shape and motion differ from the simulated plunger.
+The [team's equipment notes](https://github.com/i2ca/UnifoLM-WLA-Prometheus/blob/61afdd5525e1996dc859b378e3f00029b3f3c14d/lerobot-ext/wla/er1/conhecimento/mesa_do_cafe.md) locate the real power switch on top of the handle. The **archived MuJoCo benchmark** has a vertical plunger on the base. Its calibration accepts only a base-mounted actuator. In photos, the standalone landmark `handle_top` identifies the handle itself. It cannot supply a missing switch coordinate.
 
 In the coffee photograph, the model placed the top of the handle at (473, 163). In frames 0 and 240 of the [LCAD/UFES kettle-switch recording](https://huggingface.co/datasets/LCAD-UFES/prometheus-g1-dex3-kettle-switch-tactile/blob/351f735934bac761679ba05bd1644778c61be50f/videos/observation.images.head_stereo_left/chunk-000/file-000.mp4) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), it reported (463, 154) and (478, 159). We decoded these two left-head frames to RGB without cropping or scaling. In all three images the model declined to identify a distinct power switch. The video frames also contain two mugs. The model selected one despite the ambiguity.
 
@@ -75,7 +88,7 @@ Use RGB uint8 arrays in height × width × 3 order. Convert BGR from OpenCV to R
 
 To query several landmarks with one call, use `reply = head_vision.request(frame, ["mug", "grounds"], output_directory)` and then `locate_gpt(frame, "mug", reply=reply)`. Supported identifiers are `mug`, `grounds` (filter ring), `switch`, `lid` (kettle), `jar` and `handle_top` (image only).
 
-## How metric estimates are checked
+## How the archive checked metric estimates
 
 [Head vision](../head_vision.py) uses the head-camera intrinsics and pose at capture time. It intersects a ray through each pixel with a horizontal plane at the expected feature height. The model sees the unmarked RGB image and the request. It receives no depth, object positions or overhead views. The [edge fit](../rim_fit.py) projects a circle of known radius into the image and searches near the GPT point for the best alignment with RGB edges. It rejects ambiguous matches, weak or clipped rims and corrections over 24 mm. There is no fallback to the color detector. The system samples before skills and does not continuously track a moving object. For placement, the estimated rim height includes the commanded 82 mm lift.
 

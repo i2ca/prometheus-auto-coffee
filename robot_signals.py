@@ -13,13 +13,15 @@ ARM_KP = (80, 80, 80, 80, 40, 40, 40)
 ARM_KD = (3, 3, 3, 3, 1.5, 1.5, 1.5)
 HAND_KP = 0.5
 HAND_KD = 0.1
+THERMAL_POLL_S = 0.25
 
 
-def hand_bounds():
+def hand_bounds(*, handle=False):
     """Use the same Dex3 closing range for planning and both command adapters."""
     motor = limits.motor
-    lo = np.asarray(motor.hand_min_rad, float) * motor.hand_closure_fraction
-    hi = np.asarray(motor.hand_max_rad, float) * motor.hand_closure_fraction
+    fraction = motor.handle_closure_fraction if handle else motor.hand_closure_fraction
+    lo = np.asarray(motor.hand_min_rad, float) * fraction
+    hi = np.asarray(motor.hand_max_rad, float) * fraction
     hi[1] = motor.hand_max_rad[1]  # The open thumb does not use the closing scale.
     return lo, hi
 
@@ -104,15 +106,114 @@ class State:
         )
 
 
-def bounded_targets(arm, hand, previous_arm, previous_hand, measured_hand, dt):
+def check_streams(stamps, now):
+    """Validate receipt times in body, hand, mode and stop-channel order."""
+    timing = limits.telemetry
+    ages = timing.body_age_s, timing.hand_age_s, timing.mode_age_s, timing.panic_age_s
+    for (key, stamp), limit in zip(stamps, ages, strict=True):
+        if stamp is None or now - stamp >= limit:
+            raise RuntimeError(f"Missing or stale bridge data on port {key}")
+
+
+def fresh_panic(age):
+    return -limits.telemetry.clock_lead_s <= age < limits.telemetry.panic_age_s
+
+
+def sensed_state(*, now, mode_machine, averages, thermal, **signals):
+    """Reconcile body thermometers with the independent diagnostic panel."""
+    if type(mode_machine) is not int or not 0 <= mode_machine <= 255:
+        raise RuntimeError("Invalid G1 mode_machine")
+    averages = finite_array(averages, (17,))
+    block = thermal.block(averages, now) if thermal else "Motor temperatures unavailable."
+    return State(
+        **signals,
+        mode_machine=mode_machine,
+        temperature=float(averages.max()),
+        thermal=thermal if thermal and now < thermal.expires else None,
+        thermal_block=block,
+    )
+
+
+def check_armable(state):
+    if not state.ready or np.max(np.abs(state.dq[12:36])) > limits.posture.upper_body_speed_rad_s:
+        raise RuntimeError("Need a stationary G1, loco, cool joints and a released GPIO stop")
+
+
+def _check_servo(state, start, elapsed, panic_connected):
+    """Continuous interlocks for either stream that can own the G1 arms."""
+    if not 0 <= elapsed < limits.bridge.command_silence_s:
+        raise RuntimeError("G1 command watchdog expired")
+    if not panic_connected:
+        raise RuntimeError("Lost panic channel")
+    if not state.ready or state.mode_machine != start.mode_machine:
+        reason = state.thermal_block or state.reason or state.mode
+        raise RuntimeError(f"G1 interlock changed: {reason}")
+
+
+def check_control(state, start, arm, elapsed, panic_connected):
+    """During a lift, the left arm must stay at the measured start pose."""
+    _check_servo(state, start, elapsed, panic_connected)
+    tracking = limits.bridge.right_arm_tracking_rad
+    if np.max(np.abs(state.q[29:36] - arm)) > tracking:
+        raise RuntimeError(f"Right arm tracking error exceeds {tracking:g} rad")
+    if np.max(np.abs(state.q[15:22] - start.q[15:22])) > limits.motion.left_arm_drift_rad:
+        raise RuntimeError("Left arm moved during pickup")
+
+
+def check_pose_control(state, start, arms, elapsed, panic_connected):
+    """Apply the same tracking envelope to both sides during posture moves and holds."""
+    _check_servo(state, start, elapsed, panic_connected)
+    motion = limits.motion
+    if (
+        np.max(np.abs(state.rpy[:2])) > limits.posture.base_tilt_rad
+        or np.max(np.abs(state.q[12:15])) > limits.posture.waist_rad
+        or np.max(np.abs(state.q[12:15] - start.q[12:15])) > motion.waist_drift_rad
+        or np.max(np.abs(state.rpy - start.rpy)) > motion.imu_drift_rad
+        or np.max(np.abs(state.q[:12] - start.q[:12])) > motion.leg_drift_rad
+    ):
+        raise RuntimeError("Base or waist outside posture limits")
+    if abs(state.q[20] - start.q[20]) > motion.left_arm_drift_rad:
+        raise RuntimeError("Passive left wrist moved during posture control")
+    targets = finite_array(arms, (14,))
+    tracking = limits.bridge.right_arm_tracking_rad
+    for side, measured, target in (
+        ("Left", state.q[15:22], targets[:7]),
+        ("Right", state.q[29:36], targets[7:]),
+    ):
+        error = np.abs(measured - target)
+        if side == "Left":
+            error[5] = 0  # SDK 20 is checked for drift, never driven.
+        if error.max() > tracking:
+            raise RuntimeError(f"{side} arm tracking error exceeds {tracking:g} rad")
+
+
+def bounded_pose(arms, previous, dt):
+    """Validate and slew-limit arm targets in SDK order (left 15–21, right 22–28)."""
+    if not np.isfinite(dt) or dt < 0:
+        raise RuntimeError("Invalid posture command interval")
+    motor = limits.motor
+    arms = finite_array(arms, (14,)).copy()
+    previous = finite_array(previous, (14,))
+    arms[5] = previous[5]
+    lo, hi = np.tile(motor.arm_min_rad, 2), np.tile(motor.arm_max_rad, 2)
+    # Only the shoulder roll joint has an asymmetric range across sides.
+    lo[1], hi[1] = -hi[1], -lo[1]
+    if np.any((arms < lo) | (arms > hi) | (previous < lo) | (previous > hi)):
+        raise RuntimeError("Posture target outside arm joint limits")
+    step = motor.arm_speed_rad_s * min(dt, motor.max_step_s)
+    return previous + np.clip(arms - previous, -step, step)
+
+
+def bounded_targets(arm, hand, previous_arm, previous_hand, measured_hand, dt, *, handle=False):
     """Apply the G1 and Dex3 limits before either adapter consumes a target."""
     arm, hand = finite_array(arm, (7,)), finite_array(hand, (7,))
     motor = limits.motor
     if np.any((arm < motor.arm_min_rad) | (arm > motor.arm_max_rad)):
         raise RuntimeError("Arm target outside joint limits")
-    hand_min, hand_max = hand_bounds()
+    hand_min, hand_max = hand_bounds(handle=handle)
     if np.any((hand < hand_min) | (hand > hand_max)):
-        raise RuntimeError("Dex3 target outside mug grip limits")
+        grip = "handle" if handle else "mug"
+        raise RuntimeError(f"Dex3 target outside {grip} grip limits")
     dt = min(dt, motor.max_step_s)
     arm_step = motor.arm_speed_rad_s * dt
     hand_step = motor.hand_speed_rad_s * dt

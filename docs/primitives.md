@@ -6,13 +6,13 @@
 
 Can a visual model compose and revise a sequence of elementary hand and wrist commands using the same interface across manipulation tasks? The experimental unit is one goal, from a verified initial condition to an independently checked result. A primitive is one bounded request to the local controller. A planner decision can contain several primitives. A coffee task may take several decisions.
 
-The operator chooses the goals and their order. GPT-6.3 Astra interprets the images and feedback, proposes numerical commands and assesses the result. The local controller checks feasibility and contact, computes joint trajectories and drives the servo. The device adapter supplies observations and accepts local targets. The current implementation supports the full MuJoCo scene and a more constrained RGB-D pickup station shared by MuJoCo and the physical G1.
+The operator chooses the goals and their order. GPT-6.3 Astra interprets the images and feedback, proposes numerical commands and assesses the result. The local controller checks feasibility and contact, computes joint trajectories and drives the servo. The device adapter supplies observations and accepts local targets. The [current workflow](workflow.md) uses the same measured RGB-D profile and supervised task 1 envelope across all three adapters. The instrumented bench can expose all six operations below. The current physical adapter can execute task 1 and maintain the resulting hold. Later tasks require bilateral hand commands and appliance feedback.
 
 ```text
 Goal + entry condition + result check
                  |
                  v
-    Astra planner <------ head RGB, joints, tactile and appliance feedback
+    Astra planner <------ head RGB-D, joints, tactile and health feedback
                  |                                      ^
           ordered commands                              |
                  v                                      |
@@ -21,7 +21,7 @@ Goal + entry condition + result check
                  |                                      |
                  v                                      |
     Device adapter -------------------------------------+
-    MuJoCo scene / RGB-D simulation / physical Prometheus
+    MuJoCo / Isaac Sim / physical Prometheus
 ```
 
 ## Command contract
@@ -41,9 +41,9 @@ The protocol identifier is **prometheus-primitives/1**. A motion command contain
 | `hold` | `both`, `table` | `[]` | Maintain the current targets for a bounded interval. |
 | `wait_until` | `both`, named signal | `[]` | Maintain the targets until a sensor condition becomes true. Fail if the timeout expires. |
 
-Lengths use millimeters and time uses seconds. Table axes are X forward, Y left and Z up. Wrist rotations use extrinsic XYZ Euler angles in degrees, equivalent to $R_z(yaw)R_y(pitch)R_x(roll)$. Dex3 angles use radians in the order thumb 0–2, middle 0–1, index 0–1. The local port receives meters and rotation matrices. The controller adds shifts to the commanded wrist pose. It reports both measured and commanded poses to expose tracking error.
+Lengths use millimeters and time uses seconds. Table axes are X forward, Y left and Z up. Wrist rotations use extrinsic XYZ Euler angles in degrees, equivalent to $R_z(yaw)R_y(pitch)R_x(roll)$. Dex3 angles use radians in the order thumb 0–2, middle 0–1, index 0–1. The local port receives meters and rotation matrices. The controller adds shifts to the commanded wrist pose. Measured joints and commanded wrist poses make tracking error observable.
 
-A named frame translates the origin and retains table axes. In the full scene, `table` starts at the table height on the robot's vertical reference axis. `mug`, `grounds`, `switch` and `lid` are image-derived XY landmarks projected to the tabletop. The measurement of `lid` before lifting remains the original base reference. `serve` is the configured destination. Stored origins do not track moving objects. The RGB-D station uses a measured mug base and can account for table tilt relative to the pelvis.
+A named frame translates the origin and retains table axes. In the instrumented sequence, `table` starts at the table height on the robot's vertical reference axis. `mug`, `grounds` and `switch` are image-derived XY landmarks projected to the tabletop. The [switch example](../right_switch.py) adds the height of the button on top of the handle and the wrist-to-fingertip offset. `kettle_base` is the original base center [inferred from the handle button while the kettle is seated](head-vision.md). `serve` is the requested destination, currently (315, −335) mm in table coordinates. Stored origins do not track moving objects. The RGB-D station uses a measured mug base and can account for table tilt relative to the pelvis.
 
 ### Rotation about a moving point
 
@@ -58,7 +58,7 @@ $$
 p(u)=O+B(u)-A(u)v,\qquad R(u)=A(u)R_0.
 $$
 
-Use identical control points for a stationary pivot. For the kettle, the moving control point is the spout tip. The demonstration reverses the curve and angle endpoints to stop the pour. The interpreter rejects a discontinuity larger than 5 mm or 0.025 in the Frobenius norm of the rotation matrix difference at entry.
+Use identical control points for a stationary pivot. The archived kettle demonstration uses the spout tip as its moving control point and reverses the curve to stop the pour. The [right-handed example](../right_kettle.py) uses a sequence of wrist poses to tilt the kettle over the filter and level it again under load. The interpreter rejects a discontinuity larger than 5 mm or 0.025 in the Frobenius norm of the rotation matrix difference at entry.
 
 ### Limits and capabilities
 
@@ -66,31 +66,33 @@ Run these offline to get the current machine-readable manifests.
 
 ```bash
 ./prometheus --list-primitives
-./prometheus pickup --list-primitives
 ./prometheus --real_robot true --list-primitives
 ./prometheus --primitives shift,hold --list-primitives
 ```
 
-The [registry](../primitives.py) specifies argument counts and reference types. The adapter narrows available hands, origins, signals and operations. The configuration can remove capabilities. It cannot grant a device operations it lacks. Removing `hand` also disables the optional seven finger angles in `pose`. The manifest printed before the run shows potential origins. During planning each request contains the available origins for that observation.
+The [registry](../primitives.py) specifies argument counts and reference types. The [task 1 profile](../pickup_primitives.py) requires `pose`, `hand`, `shift` and `hold` on every adapter. The [instrumented sequence](../sequence_control.py) restricts operations by task and available measurements. It exposes only right-hand movement for both the mug and the kettle. Task 4 accepts only `hold` and `wait_until`. The side `both` denotes a stationary hold or wait. A configuration allowlist can remove operations. It cannot enable missing I/O.
 
-- A full-scene motion batch contains 1–10 commands. The protocol accepts 0.1–10 seconds per command, finite numbers, shifts of at most 300 mm, wrist angles within ±180° and finger angles within ±π. The port applies tighter joint and workspace limits. The full scene bounds average requested finger travel to 2.5 rad/s per joint and average requested wrist rotation to 1.5 rad/s. These simulation checks do not establish hardware speed limits. The simulator samples motion targets at 10 ms intervals and integrates physics at 2 ms. Its trajectory interpolation uses a quintic time law.
-- `boiled` reports the appliance's automatic shutoff after boiling. `drained` requires less than 0.05 mL remaining in the filter. The simulator checks these signals at intervals of up to 40 and 100 ms respectively. They are simulated appliance measurements.
-- The supervised station preflights exactly six commands. It permits only the right hand for the three `pose` commands, `hand` and `shift`, then a final `hold`. Geometry, closure, lift and loaded timings must match the calibrated envelope. Astra can vary each unloaded approach time from 0.90 to 1.08 s before local retiming. This is a narrower experiment than full-scene planning.
+The protocol accepts up to ten commands per batch and normally requests 0.1–10 seconds per command. The instrumented bench alone permits a longer `wait_until` timeout, up to 360 seconds. This keeps a single supervised wait active through the approximately 268-second cold start of the simulated heater. The servo continues locally while waiting. The timeout does not extend motion durations.
+
+The [task 1 plan](shared-pickup.md#the-six-command-pickup-profile) contains three right-hand poses, a right-hand finger command, a right-hand shift and a final hold. Geometry, closure, lift and loaded timings must match the calibrated envelope. Astra can vary each unloaded approach time from 0.90 to 1.08 seconds before local retiming. See [limits](../config.yaml) for units and the values used by the local controller.
 
 ## Decision cycle
 
-[run_goal](../task_policy.py) accepts a goal, a planning port, a decision budget and optional demonstrations. At each decision it sends a fresh head image, the current wrist poses, joint angles and rates, contact and appliance signals, capabilities, current verification result and previous decisions. It never sends simulator object transforms. The full Astra scene requests image landmarks from the head camera and refines them with calibrated projection and rim fitting. Only the offline local baseline uses the overhead camera.
+1. The operator selects the tasks and establishes the measured initial posture using the [shared arm controls](shared-pickup.md#arm-positioning). In an execution session, **Init tasks** requests the entire enabled sequence. In preview mode, the same button can request a task 1 plan without executing it.
+2. The [workflow](../workflow.py) obtains the required bench landmarks for the selected tasks. For task 1, [localization](../head_vision.py) requests the mug rim from a fresh head image and checks the RGB fit against aligned depth. [Astra](../real_policy.py) can propose the six-command plan, request another observation or stop. The default maximum is three observations.
+3. The [lift controller](../real_motion.py) checks the proposal, inverse kinematics, joint limits and table clearance, then repeats scene and posture checks before moving. Approach guidance can veto closure. The finite `hold` ends with the mug raised. The servo maintains the same targets during verification.
+4. Task 1 requires continued opposing contact and fresh stationary measurements. A bench with support sensors also checks that the empty mug is upright and unsupported. When review is enabled, Astra must report `lift_observed`. A physical lift requires review because the physical bridge lacks the support sensors.
+5. For tasks 2–9, [run_goal](../task_policy.py) sends the current head image, measured state, capabilities, prior decisions, numerical examples and independent verification status. On each round Astra may `act`, `observe`, `finish` or `stop`. The default budget is eight decisions per goal. A rejected preflight can inform the next decision without sending any part of the rejected batch.
+6. [Local IK](../sequence_ik.py) checks and retimes the proposed path. The servo tracks targets at 50 Hz, enforces limits and checks contact. A `finish` decision requires an independently verified result. The [state machine](../task_machine.py) checks that result and saves evidence before advancing.
+7. The servo maintains its last targets through planning, task transitions, an unmet prerequisite and final completion. Keep the initiating tab open and connected. Select **Stop robot** or press Escape with the console focused, then verify the stop. Loss of the heartbeat or a control fault also requests a stop.
 
-| Planner action | Meaning |
-|---|---|
-| `act` | Propose an ordered batch. The entire message must validate before execution. The next round receives new feedback. |
-| `observe` | Request another reading without movement. In a paused simulator this can yield the same image. |
-| `finish` | Assess the result. The local goal predicate must independently agree before a checkpoint is written. |
-| `stop` | End the task and block subsequent tasks. |
+The right-hand [mug](../right_skills.py), [switch](../right_switch.py) and [kettle](../right_kettle.py) examples provide numerical guidance to Astra. The workflow executes only validated model proposals. A demonstrated strategy in the prompt is an experimental input. Record it when comparing trials.
 
-Only `act` contains commands. The default budget is eight decisions per goal, including completion. The model can change its next batch using feedback. The simulator probes IK on separate target buffers first. If preflight rejects a batch, the next observation includes the cause and indicates that no command ran. An error during motion stops the run. The controller never automatically retries a partial movement. The simulation clock pauses during inference. A local stop can interrupt a pending model call.
+### Archived full-scene experiments
 
-The [RGB-D station](shared-pickup.md) uses the same command validator and interpreter to preflight an entire plan before local consent. Its policy can also request another observation or stop. The optional in-motion `guide` check can veto closure. The optional post-stop `review` assesses evidence without permission to move. Real-time control does not depend on a cloud response. There is no physical motion driver for tasks 2–9. The [physical observer](real-robot.md#observe-task-boundaries) records operator confirmations separately.
+The [historical benchmark](../archive/full_scene.py) also used [run_goal](../task_policy.py), with a different motion port and privileged scene measurements for outcome checks. The operator workflow checks results through the adapter’s instrument readings. The archived videos and replies do not validate a fresh live-model trial of the current sequence.
+
+The earlier scene accepted batches of 1–10 commands with 0.1–10 seconds per command, finite numbers, shifts of at most 300 mm, wrist angles within ±180° and finger angles within ±π. It bounded requested finger travel to 2.5 rad/s per joint and wrist rotation to 1.5 rad/s. It interpolated motion every 10 ms and integrated physics at 2 ms. `boiled` and `drained` were modeled appliance signals. These experimental limits and sensors do not establish physical capabilities.
 
 ## Recorded trials
 
@@ -110,23 +112,19 @@ The first displaced-mug attempt stopped on an unreachable waypoint. The later ru
 ### Reproduction
 
 ```bash
-# Replay the recorded Astra coffee decisions against fresh simulation. No network.
+# Compare sensor-driven plans, feedback, fault handling and the live servo offline.
+./prometheus test test_robot_io.py test_sim_body.py test_sim_telemetry.py test_workflow.py
+
+# Replay the separate historical benchmark using recorded model replies.
 ./prometheus test test_primitive_replay.py
 
-# Use the deterministic local demonstrations and local vision.
-./prometheus --execute --headless --policy local
-
-# Run a new model trial with synthetic head images. These commands use Codex quota.
-./prometheus --sim --execute --headless --policy astra
-./prometheus --sim --only-task 1 --cup .315 -.175 --execute --policy astra --no-examples --headless
-.venv/bin/python wrist_experiment.py --astra
+# Request a new supervised simulated trial. Planning consumes model quota.
+./prometheus --only-task 1 --execute --cup .260 -.065 --video
 ```
-
-Use `--no-examples` to remove sequence demonstrations from the full-scene policy. The pickup experiment still supplies calibration data, including the approximate flexion needed for the mug. This option does not disable the supervised station's constraints. Local mode always uses the demonstrations. Logs include the command batches, per-round inputs, schema, raw model replies and progress. Keep real captures private.
 
 ## Extending the system
 
-1. **New goal.** Supply `Goal(id, title, requirement, result)` to `run_goal`. Define a measured `verified()` predicate and check the required start before planning. The [wrist experiment](../wrist_experiment.py) adds a goal without changing the coffee state machine. An ordered coffee task additionally needs a task entry, entry and exit checks and a compatible checkpoint.
-2. **New primitive.** Add its argument layout and semantic checks to [primitives.py](../primitives.py), implement the local transform or sensor behavior in [motion_control.py](../motion_control.py), and opt in only on tested adapters. Test malformed arguments, unavailable devices, limits, cancellation and measured outcomes. Update this table and the web formatter.
-3. **New simulator.** Register an explicit factory, display name, unique checkpoint format and capabilities in [simulators.py](../simulators.py). The factory receives the resolved options, run directory, cancellation event, frame callback and decision callback. It returns a context manager implementing the task port, `after` and `measurements()`. Implement the [motion port](../motion_control.py) and [planning observations](../task_policy.py) in the adapter. Convert coordinate conventions and units there. Reuse the same planner and verification semantics. The [registration test](../test_workflow.py) uses a synthetic factory.
-4. **Isaac Sim.** A future adapter will need a matching scene, calibrated camera, joint and contact mapping, IK and control timing, appliance signals, and its own snapshots. Compare sensed trajectories and acceptance criteria across simulators. A MuJoCo snapshot cannot be loaded into Isaac Sim. Only `mujoco` is registered today. Selecting an unavailable backend fails without opening another device.
+1. **New goal.** Define the task, its entry and exit evidence, allowed observations, operator rights and checkpoint in the common state machine. Validate any new motion envelope separately before enabling actuation on any device.
+2. **New primitive.** Add its argument layout and semantic checks to [primitives.py](../primitives.py), implement local interpretation in [motion_control.py](../motion_control.py) and update the model contract, console and tests. Cover invalid arguments, missing sensing, cancellation and measured outcomes.
+3. **New simulator.** Register an I/O provider in [simulators.py](../simulators.py). Supply setup and context-managed opening functions that return a [RobotIO](../robot_io.py) with the same camera, body, two-arm command and calibration contracts. Include sensor noise, sampling clocks, fault states, latch behavior and missing telemetry in the adapter. The provider receives no task or planning callback.
+4. **Adapter example.** The [Isaac Sim provider](isaacsim.md) maps PhysX joint names to the 43-channel order, converts contact impulses into pressure readings and aligns RTX color and optical depth at the I/O boundary. Its [contract tests](../test_isaac_io.py) cover selection, sensor delivery, commands and stop behavior. A checkpoint identifies its backend and station.

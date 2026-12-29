@@ -1,4 +1,4 @@
-"""A torso-mounted, aligned RGB-D sensor for the MuJoCo G1."""
+"""An aligned head RGB-D sensor and an operator-only front view for MuJoCo."""
 
 import base64
 import threading
@@ -10,15 +10,15 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from camera import camera
 from engine import mj, xyz
 from real_projection import (
     D435I_HEIGHT,
     D435I_PADDING,
+    HEIGHT,
     WIDTH,
-    D435iCamera,
-    _camera_pose,
     d435i_from_urdf,
-    d435i_matrix,
+    d435i_projector,
 )
 from robot_limits import limits
 from robot_signals import CameraError, Frame
@@ -39,6 +39,13 @@ _INTRINSICS = dict(
 _MOUNT = d435i_from_urdf(
     dict(sensor="D435i", intrinsics=_INTRINSICS),
     Path(__file__).resolve().parent / "config/g1-d435i-mount.urdf",
+)
+CALIBRATION = dict(
+    _MOUNT,
+    mount_source="simulator_fixture",
+    serial="synthetic",
+    depth_aligned_to_color=True,
+    depth_scale_m=0.001,
 )
 _R = np.asarray(_MOUNT["R_camera_tronco"])
 _T = np.asarray(_MOUNT["t_camera_tronco"])
@@ -64,7 +71,7 @@ def configure(xml):
 
 def projector(q, frame):
     """The URDF mount is exact in this model. Use measured waist angles at capture."""
-    return D435iCamera(d435i_matrix(frame, _INTRINSICS), *_camera_pose(q, _R, _T))
+    return d435i_projector(CALIBRATION, q, frame)
 
 
 def _depth_png(meters, rng):
@@ -82,7 +89,7 @@ def _depth_png(meters, rng):
 
 
 class SimCamera:
-    """Keep the OpenGL context on one thread and publish immutable snapshots."""
+    """Keep each OpenGL context on its own thread and publish immutable snapshots."""
 
     def __init__(self, body):
         self._body = body
@@ -91,6 +98,14 @@ class SimCamera:
         self._stop = threading.Event()
         self._ready = threading.Event()
         self._thread = threading.Thread(target=self._run, name="mujoco-rgbd", daemon=True)
+        self._front = None
+        self._front_error = None
+        self._front_request = threading.Event()
+        self._front_ready = threading.Event()
+        self._front_expose = threading.Event()
+        self._front_thread = threading.Thread(
+            target=self._run_front, name="mujoco-front", daemon=True
+        )
 
     def __enter__(self):
         self._thread.start()
@@ -105,8 +120,10 @@ class SimCamera:
 
     def close(self):
         self._stop.set()
-        if self._thread.ident is not None:
-            self._thread.join()
+        self._front_expose.set()
+        for thread in (self._thread, self._front_thread):
+            if thread.ident is not None:
+                thread.join()
 
     def __exit__(self, *_):
         self.close()
@@ -116,6 +133,14 @@ class SimCamera:
         try:
             sim = self._body.sim
             with mj.Renderer(sim.m, D435I_HEIGHT, WIDTH) as renderer:
+                # Context creation can temporarily hold the interpreter lock.
+                # Finish it before opening the console or allowing any motion.
+                try:
+                    self._front_thread.start()
+                except RuntimeError as exc:
+                    self._front_error = f"MuJoCo front camera unavailable: {exc}"
+                else:
+                    self._front_ready.wait()
                 while not self._stop.is_set():
                     # Copy the scene once under the physics lock. Both render passes
                     # then share the same pose without holding up the actuator loop.
@@ -140,10 +165,51 @@ class SimCamera:
                     # until the camera can keep a fresh frame through the next pass.
                     if self._frame.age() <= limits.telemetry.camera_age_s / 2:
                         self._ready.set()
+                    # Coalesce requests. Even with several viewers the extra
+                    # rendering pass cannot outpace the head RGB-D stream.
+                    if self._front_request.is_set():
+                        self._front_request.clear()
+                        self._front_expose.set()
                     self._stop.wait(max(0.0, received + 1 / 15 - time.monotonic()))
         except Exception as exc:
             self._error = f"MuJoCo head camera failed: {exc}"
             self._ready.set()
+
+    def _run_front(self):
+        try:
+            sim = self._body.sim
+            # Look back along -X from above the table, leaving room for both
+            # arms to spread during the transition from rest to initial pose.
+            view = camera([0.19, 0, 0.98], 1.275, 180, -28)
+            with mj.Renderer(sim.m, HEIGHT, WIDTH) as renderer:
+                self._front_ready.set()
+                while self._front_expose.wait():
+                    self._front_expose.clear()
+                    if self._stop.is_set():
+                        return
+                    with self._body.lock:
+                        received = time.monotonic()
+                        renderer.update_scene(sim.d, camera=view)
+                    # Keep slow, software-rendered consoles responsive.
+                    renderer.scene.flags[mj.mjtRndFlag.mjRND_SHADOW] = False
+                    rgb = renderer.render()
+                    rgb.flags.writeable = False
+                    self._front = received, rgb
+        except Exception as exc:
+            self._front_error = f"MuJoCo front camera failed: {exc}"
+        finally:
+            self._front_ready.set()
+
+    def front_rgb(self):
+        """Request another spectator exposure and return a fresh one without blocking."""
+        self.latest()  # The operator view cannot substitute for a failed head camera.
+        if self._front_error:
+            raise CameraError(self._front_error)
+        self._front_request.set()
+        front = self._front
+        if front is None or (time.monotonic() - front[0]) * 1000 > limits.console.frame_age_ms:
+            raise CameraError("Waiting for the simulated front view")
+        return front[1]
 
     def latest(self):
         frame = self._frame
@@ -171,6 +237,8 @@ class SimCamera:
             ok=True,
             key=frame.key,
             sensor=frame.sensor,
+            has_depth=bool(frame.depth_png),
+            has_front=self._front_error is None,
             timestamp=frame.timestamp,
             age_ms=round(1000 * frame.age()),
             error=None,

@@ -114,7 +114,7 @@ def test_policy_uses_head_only(monkeypatch, tmp_path):
         assert calls[-1] == ["grounds", "mug"]
 
 
-def test_handle_cannot_stand_in_for_switch_or_base(view):
+def test_handle_cannot_stand_in_for_switch_or_archived_base(view):
     frame, camera = view
     reply = {"handle_top": point(480, 170)}
     with pytest.raises(ValueError, match="switch"):
@@ -125,3 +125,33 @@ def test_handle_cannot_stand_in_for_switch_or_base(view):
         hv.measure(frame, "switch", reply, camera, TABLE)
     with pytest.raises(ValueError, match="no calibrated rim"):
         hv.measure(frame, "handle_top", reply, camera, TABLE)
+
+
+@pytest.mark.parametrize("mount", ["base", "other", "unknown", None])
+def test_upper_handle_calibration_rejects_other_switch_mounts(mount):
+    frame = np.zeros((480, 640, 3), np.uint8)
+    reply = {"switch": point(601, 77) | {"mount": mount}}
+    with pytest.raises(ValueError, match="switch"):
+        hv.measure(frame, "switch", reply, None, TABLE, switch_mount="handle_top")
+
+
+@pytest.mark.parametrize("temporary", [False, True])
+def test_cancel_localization_without_an_image_upload(tmp_path, monkeypatch, temporary):
+    from threading import Event
+
+    frame = np.zeros((480, 640, 3), np.uint8)
+    stop = Event()
+    calls = []
+
+    def request(*args, cancelled):
+        calls.append(cancelled)
+        assert cancelled is stop
+        cancelled.set()
+        raise RuntimeError("Localization cancelled")
+
+    monkeypatch.setattr(hv, "resolve_codex", lambda: "offline")
+    monkeypatch.setattr(hv, "codex", request)
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="cancelled"):
+            hv.locate_gpt(frame, "mug", out=None if temporary else tmp_path, cancelled=stop)
+    assert calls == [stop]

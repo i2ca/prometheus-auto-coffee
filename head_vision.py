@@ -8,6 +8,7 @@ import numpy as np
 from PIL import Image
 
 from gpt_cli import codex, dump, resolve_codex
+from kettle_switch import BUTTON_RADIUS_M, BUTTON_TOP_M
 from prompt_loader import load_phrases, render_prompt
 from rim_fit import refine
 from robot_limits import limits as cfg
@@ -92,7 +93,7 @@ def pixel(frame, kind, reply):
     return np.array([u, v]), score / 100
 
 
-def locate_gpt(frame, kind, *, out=None, reply=None):
+def locate_gpt(frame, kind, *, out=None, reply=None, cancelled=None):
     """Return head-image (u,v) and model confidence. Pass a batch reply to avoid a new call.
 
     A fresh call sends this RGB frame to Codex. The point is in the input image,
@@ -100,10 +101,12 @@ def locate_gpt(frame, kind, *, out=None, reply=None):
     """
     if reply is not None:
         return pixel(frame, kind, reply)
+    if cancelled is not None and cancelled.is_set():
+        raise RuntimeError("Localization cancelled")
     if out is None:
         with tempfile.TemporaryDirectory() as temp:
-            return locate_gpt(frame, kind, out=temp)
-    return pixel(frame, kind, request(frame, [kind], out))
+            return locate_gpt(frame, kind, out=temp, cancelled=cancelled)
+    return pixel(frame, kind, request(frame, [kind], out, cancelled=cancelled))
 
 
 # Heights above the bench and outer radii of the visible circular features (meters).
@@ -111,7 +114,7 @@ def locate_gpt(frame, kind, *, out=None, reply=None):
 RIMS = {
     "mug": (0.089, 0.040),
     "grounds": (0.2015, 0.0397),
-    "switch": (0.027, 0.015),
+    "switch": (0.027, 0.015),  # Base-mounted button of the archived scene.
     "lid": (0.246, 0.042),
     "jar": (0.0755, 0.055),
 }
@@ -164,14 +167,22 @@ class Camera:
         return self.position[:2] + (z - self.position[2]) * ray[:2] / ray[2]
 
 
-def measure(frame, kind, reply, camera, table_z, lift=0.0):
-    """Intersect the GPT ray with the rim plane, then verify the local RGB edges."""
+def measure(frame, kind, reply, camera, table_z, lift=0.0, *, switch_mount="base"):
+    """Intersect the GPT ray with the calibrated plane, then verify the RGB edges.
+
+    The archived benchmark uses a base switch. The operator station specifies
+    the seated handle-top button explicitly. A visual guess cannot select the
+    mounting geometry or change the projection plane.
+    """
     uv, confidence = locate_gpt(frame, kind, reply=reply)
     if kind not in RIMS:
         raise ValueError(f"{kind} has no calibrated rim in this scene")
-    if kind == "switch" and reply[kind]["mount"] != "base":
-        raise ValueError("The simulator only models a base switch. Refusing a different mount.")
     height, radius = RIMS[kind]
+    if kind == "switch":
+        if switch_mount not in ("base", "handle_top") or reply[kind]["mount"] != switch_mount:
+            raise ValueError(f"Expected a {switch_mount} switch. Check the kettle and mount.")
+        if switch_mount == "handle_top":
+            height, radius = BUTTON_TOP_M, BUTTON_RADIUS_M
     z = table_z + height + lift
     seed = camera.unproject(uv, z)
     xy, support = refine(frame, seed, radius, lambda points: camera.project(points, z))

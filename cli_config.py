@@ -16,11 +16,8 @@ GLOBAL = {
     "real_robot": False,
     "simulator": "mujoco",
     "execute": False,
-    "policy": "astra",
     "list-primitives": False,
     "primitives": None,
-    "examples": True,
-    "max-decisions": 8,
     "video": False,
     "open-browser": True,
     "port": 0,
@@ -31,14 +28,22 @@ GLOBAL = {
     "list-stages": False,
     "start-at": None,
     "resume": None,
-    "human-kettle": False,
-    "serve-xy": None,
 }
-SCENE = {"cup": None, "filter-xy": None, "kettle": None}
+PAIRS = ("cup", "filter-xy", "kettle")
+SCENE = dict.fromkeys(PAIRS) | {"preboiled-kettle": False}
 SECTIONS = {
     "tasks": dict.fromkeys(KEYS, True),
     "scene": SCENE,
-    "pickup": {"guide": False, "review": False, "level-table": False},
+    "isaacsim": {
+        "isaac-python": ".cache/isaac-env/bin/python",
+        "robot-usd": ".cache/isaac-assets/assets/robots/g1-29dof-dex3-base-fix-usd/g1_29dof_with_dex3_base_fix.usd",
+        "objects-dir": "../UnifoLM-WLA-Prometheus/lw_cafe/objetos_usd",
+        "physics-hz": 250,
+        "camera-fps": 15,
+        "front-camera": True,
+        "startup-timeout-s": 300,
+    },
+    "supervision": {"guide": False, "review": False, "level-table": False},
     "locate": {"image": None, "only": None},
     "watch": {"stage": 0, "verify": False},
     "verify": {"folder": "demo"},
@@ -46,7 +51,6 @@ SECTIONS = {
     "dex3": {"guided": False},
 }
 DEFAULTS = GLOBAL | SECTIONS | {"limits": as_profile(RobotLimits())}
-PAIRS = (*SCENE, "serve-xy")
 
 
 class ProfileLoader(yaml.SafeLoader):
@@ -90,6 +94,13 @@ def checked(key, value, default):
         high = 5 if key == "stage" else 65535
         if type(value) is not int or not 0 <= value <= high:
             raise ValueError(f"expected an integer from 0 to {high}")
+    elif key in ("physics-hz", "camera-fps", "startup-timeout-s"):
+        if type(value) is not int or value <= 0:
+            raise ValueError("expected a positive integer")
+        if key == "physics-hz" and value % 50:
+            raise ValueError("expected a multiple of the 50 Hz servo rate")
+        if key == "camera-fps" and value > 50:
+            raise ValueError("cannot exceed the 50 Hz sensor rate")
     elif key == "simulator":
         simulator({"simulator": value})
     elif key == "primitives":
@@ -100,12 +111,6 @@ def checked(key, value, default):
             or len(set(value)) != len(value)
         ):
             raise ValueError("expected a nonempty list of distinct primitive names")
-    elif key == "max-decisions":
-        if type(value) is not int or not 2 <= value <= 32:
-            raise ValueError("expected an integer from 2 to 32")
-    elif key == "policy":
-        if value not in ("astra", "local"):
-            raise ValueError("expected astra or local")
     elif not isinstance(value, str) or not value.strip() or "\x00" in value:
         raise ValueError("expected a non-empty string")
     return value
@@ -131,6 +136,11 @@ def validate(data, schema=DEFAULTS, prefix=""):
 def load(path):
     try:
         data = yaml.load(path.read_text(encoding="utf-8"), Loader=ProfileLoader)
+        # Migrate old option groups without ever altering task selection.
+        if isinstance(data, dict) and "pickup" in data:
+            if "supervision" in data:
+                raise ValueError("Use only the supervision section")
+            data["supervision"] = data.pop("pickup")
         validate(data)
     except (OSError, ValueError, OverflowError, yaml.YAMLError) as exc:
         raise ValueError(f"{path}: {exc}") from exc
@@ -161,7 +171,7 @@ def add_flags(parser, fields):
             parser.add_argument(flag, dest=key, type=float, nargs=2, metavar=("X", "Y"))
         elif key == "primitives":
             parser.add_argument(flag, dest=key, type=lambda s: s.split(","), metavar="NAME,NAME")
-        elif key in ("port", "stage", "max-decisions"):
+        elif isinstance(default, int):
             parser.add_argument(flag, dest=key, type=int)
         elif key == "folder":
             parser.add_argument("folder", nargs="?")
@@ -189,18 +199,12 @@ def resolve(command, data, argv):
         const=True,
         help="Select the physical robot for all active tasks (default false)",
     )
-    device.add_argument("--real", action="store_true", dest="real_robot", help="Physical I/O alias")
     device.add_argument("--sim", "--no-real-robot", action="store_false", dest="real_robot")
     add_flags(parser, GLOBAL)
     groups = []
-    if command in ("coffee", "local", "head", "gpt"):
-        groups += ["tasks", "scene", "pickup"]
+    if command == "coffee":
+        groups += ["tasks", "scene", "supervision", "isaacsim"]
         parser.add_argument("--only-task", type=task_id, metavar="ID")
-    elif command in ("pickup", "pickup-check"):
-        groups += ["pickup"]
-        add_flags(parser, {"cup": None})
-    elif command == "locate":
-        groups += ["scene", "locate"]
     elif command in SECTIONS:
         groups += [command]
     for section in groups:
@@ -211,37 +215,21 @@ def resolve(command, data, argv):
         if cli.keys() & set(KEYS):
             parser.error("--only-task excludes individual task switches")
         data["tasks"] = {task: task == name for task in KEYS}
-    if command in ("pickup", "pickup-check"):
-        data["tasks"] = {task: task == KEYS[0] for task in KEYS}
-        if "cup" in cli:
-            data["scene"]["cup"] = cli.pop("cup")
-    if command in ("local", "gpt", "head"):
-        data["policy"] = "local" if command == "local" else "astra"
-        if not cli.get("real_robot", data["real_robot"]):
-            data["execute"] = True
-    if command == "stages":
-        cli["list-stages"] = True
     if cli.get("execute") is False:
-        data["pickup"] = dict.fromkeys(SECTIONS["pickup"], False)
+        data["supervision"] = dict.fromkeys(SECTIONS["supervision"], False)
     for section in groups:
         for key in SECTIONS[section]:
             if key in cli:
                 data[section][key] = cli.pop(key)
-    if command == "pickup-check" and (cli.get("execute") or cli.get("enable-poses")):
-        parser.error("pickup-check is read-only")
-    if command == "pickup-check":
-        cli.update(execute=False)
-        cli["enable-poses"] = False
-    if cli.get("real_robot") is False and cli.get("enable-poses"):
-        parser.error("Pose controls require physical I/O")
-    if "real_robot" in cli and not cli["real_robot"] and "enable-poses" not in cli:
-        data["enable-poses"] = False
-    if cli.get("real_robot", data["real_robot"]) and any(
-        token.split("=")[0] in ("--cup", "--kettle", "--filter-xy") for token in argv
-    ):
-        parser.error("A simulated placement cannot be used on the physical robot")
+    if cli.get("real_robot", data["real_robot"]):
+        if "--preboiled-kettle" in argv:
+            parser.error("--preboiled-kettle is for simulation only")
+        if any(token.split("=")[0] in ("--cup", "--kettle", "--filter-xy") for token in argv):
+            parser.error("A simulated placement cannot be used on the physical robot")
     data.update(cli)
     validate(data)
-    if data["enable-poses"] and (not data["real_robot"] or data["execute"]):
-        parser.error("--enable-poses requires physical I/O without --execute")
+    if data["enable-poses"] and data["execute"]:
+        parser.error("--enable-poses excludes --execute")
+    if any(data["supervision"].values()) and not data["execute"]:
+        parser.error("--guide, --review and --level-table require --execute")
     return data

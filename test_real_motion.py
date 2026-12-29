@@ -7,15 +7,16 @@ import numpy as np
 import pytest
 
 import real_motion as motion
+from pickup_primitives import parse_pickup
 from real_bridge import ARM_SPEED, HAND_SPEED, State
-from real_motion import DEX, RIGHT, BenchSetup, MugPlan, run_trial
+from real_motion import DEX, RIGHT, BenchSetup, MugPlan, maintain_target, run_trial
 
 
 def measured_start():
     q = np.zeros(43)
-    q[15:22] = motion.START_LEFT
-    q[RIGHT] = motion.START_RIGHT
-    q[RIGHT.start] += 0.01  # measured pose differs from the nominal recording pose
+    q[15:22] = motion.INITIAL_LEFT
+    q[RIGHT] = motion.INITIAL_RIGHT
+    q[RIGHT.start] += 0.01  # measured pose differs from the nominal initial pose
     return State(
         q=q,
         dq=np.zeros(43),
@@ -32,9 +33,14 @@ def measured_start():
 
 
 @pytest.fixture(scope="module")
-def plan():
+def plan(wide_mug_reply):
+    # The independent fixture is for 70 mm. Widen the approach by 5 mm
+    # for the 80 mm synthetic mug in these trajectory tests.
+    for cmd in wide_mug_reply["commands"][:3]:
+        cmd["args"][1] -= 5
+    commands = parse_pickup(wide_mug_reply["commands"], 0.08)
     # This is test geometry and synthetic pressure, not a hardware calibration.
-    return MugPlan(measured_start(), (0.310, -0.170), BenchSetup(0, 0.09, 0.08, 2.0))
+    return MugPlan(measured_start(), (0.310, -0.170), BenchSetup(0, 0.09, 0.08, 2.0), primitives=commands)
 
 
 class Clock:
@@ -132,13 +138,80 @@ def test_measured_start_slew_and_raised_hold(plan, bridge, monkeypatch):
     np.testing.assert_allclose(hold.samples, np.tile(lift.samples[-1], (2, 1)))
     # The supplied camera center is different from the default simulated mug.
     # Check the wrist in the pelvis frame against the calibrated offset.
-    monkeypatch.setattr(plan.sim, "q", plan.sim.q.copy())
+    monkeypatch.setattr(plan.model, "q", plan.model.q.copy())
     for segment, z in ((close, 0.057), (lift, 0.112), (hold, 0.112)):
-        plan.sim.q[29:43] = segment.samples[-1]
-        wrist, _ = plan.sim.pose("right")
-        relative = wrist - plan.sim.m.body("pelvis").pos
+        plan.model.q[29:43] = segment.samples[-1]
+        wrist, _ = plan.model.pose("right")
+        relative = wrist - plan.model.m.body("pelvis").pos
         np.testing.assert_allclose(relative, [0.200, -0.228, z], atol=0.001)
     assert any(x["contact_kpa"] == [3.0, 3.0] for x in bridge.reports)
+
+
+def test_continuous_hold_keeps_command_and_pressure_at_servo_rate(plan, bridge):
+    baseline = run_trial(plan, bridge, lambda: None, bridge.report)
+    start = len(bridge.sent)
+    # The grasped object obstructs the finger, so the measured angle differs
+    # from the approved closing target. Replacing the latter would lose grip.
+    bridge.state.q[DEX.start + 3] -= 0.06
+    bridge.state.pressure[1, 0] += 500
+    cycles = 250
+
+    def guard():
+        if len(bridge.sent) >= start + cycles:
+            raise InterruptedError("Operator stop")
+
+    with pytest.raises(InterruptedError, match="Operator stop"):
+        maintain_target(plan, bridge, guard, bridge.report, baseline)
+    assert bridge.armed and len(bridge.sent) == start + cycles
+    stamps, targets = zip(*bridge.sent[start - 1:])
+    np.testing.assert_allclose(np.diff(stamps), motion.PERIOD)
+    np.testing.assert_array_equal(targets[1:], np.tile(targets[0], (cycles, 1)))
+    assert bridge.reports[start] == {"contact_kpa": [3.5, 3.0]}
+    assert bridge.reports[-1] == {"contact_kpa": [3.0, 3.0]}
+
+
+@pytest.mark.parametrize(
+    "issue, reason",
+    [("thumb only", "contact"), ("lost", "pressure"), ("base", "waist")],
+)
+def test_continuous_hold_rejects_next_sample_before_sending(plan, bridge, issue, reason):
+    baseline = run_trial(plan, bridge, lambda: None, bridge.report)
+    start = len(bridge.sent)
+    bridge.issue = issue
+
+    def guard():
+        assert len(bridge.sent) <= start + 1
+
+    with pytest.raises(RuntimeError, match=reason):
+        maintain_target(plan, bridge, guard, bridge.report, baseline)
+    assert len(bridge.sent) == start + 1
+
+
+def test_continuous_hold_rechecks_guard_after_computing_gravity(plan, bridge, monkeypatch):
+    baseline = run_trial(plan, bridge, lambda: None, bridge.report)
+    start = len(bridge.sent)
+    gravity = plan.gravity
+    stopped = False
+
+    def interrupted(state, target):
+        nonlocal stopped
+        stopped = True
+        return gravity(state, target)
+
+    def guard():
+        if stopped:
+            raise InterruptedError("Heartbeat expired")
+
+    monkeypatch.setattr(plan, "gravity", interrupted)
+    with pytest.raises(InterruptedError, match="Heartbeat expired"):
+        maintain_target(plan, bridge, guard, bridge.report, baseline)
+    assert len(bridge.sent) == start
+
+
+def test_continuous_hold_never_arms(plan, bridge):
+    with pytest.raises(RuntimeError, match="live final hold"):
+        maintain_target(plan, bridge, lambda: None, bridge.report, None)
+    assert not bridge.armed and not bridge.sent
 
 
 @pytest.mark.parametrize("issue", ["empty", "thumb only", "frozen", "lost"])
@@ -198,19 +271,31 @@ def test_no_arming_after_pose_change_or_missing_feedback(plan, bridge, issue):
     assert not bridge.armed and not bridge.sent
 
 
-@pytest.mark.parametrize("xy", [(0.4, -0.2), (0.33, 0.17), (float("nan"), -0.2)])
+@pytest.mark.parametrize("xy", [(0.25, -0.19), (0.32, -0.10)])
+def test_reachable_mug_outside_former_placement_area(plan, xy):
+    trial = MugPlan(plan.start, xy, plan.bench, primitives=plan.primitives)
+    np.testing.assert_allclose(trial.table_point[:2], xy)
+    assert trial.segments[-1].kind == "hold"
+
+
+@pytest.mark.parametrize("xy", [(float("nan"), -0.2), (0.3, float("inf")), (0.3,)])
 def test_reject_bad_camera_target(plan, xy):
-    with pytest.raises(ValueError, match="right-hand test area"):
-        MugPlan(plan.start, xy, plan.bench)
+    with pytest.raises(ValueError, match="two finite coordinates"):
+        MugPlan(plan.start, xy, plan.bench, primitives=plan.primitives)
+
+
+def test_unreachable_mug_rejected_by_kinematics(plan):
+    with pytest.raises(ValueError, match="Unreachable right wrist"):
+        MugPlan(plan.start, (1.1, -0.2), plan.bench, primitives=plan.primitives)
 
 
 def test_reject_unreachable_low_table(plan):
     with pytest.raises(ValueError, match="Unreachable"):
-        MugPlan(plan.start, (0.330, -0.190), BenchSetup(-0.065, 0.089, 0.08, 2))
+        MugPlan(plan.start, (0.330, -0.190), BenchSetup(-0.065, 0.089, 0.08, 2), primitives=plan.primitives)
 
 
 def test_nearer_mug_on_low_table_respects_slew_limits(plan):
-    trial = MugPlan(plan.start, (0.270, -0.140), BenchSetup(-0.065, 0.089, 0.08, 2))
+    trial = MugPlan(plan.start, (0.270, -0.140), BenchSetup(-0.065, 0.089, 0.08, 2), primitives=plan.primitives)
     assert trial.duration <= 45
     for segment in trial.segments[:3]:
         assert np.all(np.diff(segment.times) > 0)
@@ -221,7 +306,7 @@ def test_nearer_mug_on_low_table_respects_slew_limits(plan):
 
 
 def test_table_clearance_checked_again_from_measured_pose(plan):
-    m, d = plan.sim.m, plan.sim.d
+    m, d = plan.model.m, plan.model.d
     q = plan.start.q.copy()
     q[29:43] = plan.segments[3].samples[-1]
     plan.check_geometry(q, 0.012)
@@ -242,20 +327,19 @@ def test_pickup_base_tilt_limit(axis, tilt, blocked):
     assert any("base tilt" in issue for issue in issues) == blocked
 
 
-def test_shadow_measured_start_and_contact_candidate(tmp_path, bridge):
+def test_shadow_measured_start_and_contact_candidate(tmp_path, bridge, plan):
     start = measured_start()
     start.q[20] += 0.3
     assert not motion.start_pose_issues(start, shadow=True)
-    with pytest.raises(RuntimeError, match="left wrist pitch"):
-        motion.check_pose(start)
+    motion.check_pose(start, initial_pose=True, check_support=True)  # Passive SDK joint 20
     path = tmp_path / "bench.json"
     path.write_text(json.dumps(dict(table_z_m=0, mug_height_m=0.09, mug_diameter_m=0.08,
                                     contact_kpa=None, shadow_contact_kpa=2.0)))
     with pytest.raises(ValueError):
         BenchSetup.load(path)
     bench = BenchSetup.load(path, observation=True)
-    preview = MugPlan(start, (0.310, -0.170), bench, shadow=True)
-    np.testing.assert_array_equal(preview.sim.q[15:22], start.q[15:22])
+    preview = MugPlan(start, (0.310, -0.170), bench, shadow=True, primitives=plan.primitives)
+    np.testing.assert_array_equal(preview.model.q[15:22], start.q[15:22])
     with pytest.raises(RuntimeError, match="Shadow"):
         run_trial(preview, bridge, lambda: None, bridge.report)
     assert not bridge.armed and not bridge.sent
@@ -298,3 +382,12 @@ def test_no_closure_while_waiting_for_astra(plan, bridge, tmp_path):
         assert recorded["q_rad"].shape == (len(bridge.sent), 43)
         assert np.all(np.diff(recorded["elapsed_s"]) > 0)
         np.testing.assert_allclose(recorded["requested_right_rad"], [q for _,q in bridge.sent])
+
+
+def test_no_local_fallback_or_scene_access(plan):
+    with pytest.raises(ValueError, match="primitives"):
+        MugPlan(plan.start, (0.310, -0.170), plan.bench)
+    assert not hasattr(plan.model, "step")
+    for name in ("copo", "coador", "chaleira"):
+        with pytest.raises(KeyError):
+            plan.model.m.body(name)

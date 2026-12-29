@@ -3,7 +3,7 @@
 \centering
 \small
 \caption{Prometheus motion primitives (protocol v1). Counts refer to a
-single nine-task MuJoCo run with numerical demonstrations.}
+single archived nine-task MuJoCo run with numerical demonstrations.}
 \label{tab:prometheus-primitives}
 \begingroup
 \setlength{\tabcolsep}{4pt}
@@ -36,7 +36,8 @@ orientations use extrinsic XYZ angles in degrees. The Dex3 vector
 $\mathbf{h}$ contains three thumb, two middle and two index angles in
 radians. The pivot axis $k$ is a table axis. The supervised pickup station
 permits only \texttt{pose}, \texttt{hand}, \texttt{shift} and \texttt{hold}
-under additional constraints.
+under additional constraints. After the final timed \texttt{hold}, the local
+servo continues tracking the last approved targets under supervision.
 \end{minipage}
 \endgroup
 \end{table*}

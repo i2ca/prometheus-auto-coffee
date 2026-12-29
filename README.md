@@ -1,93 +1,118 @@
 # Prometheus Auto Coffee
 
-Prometheus, I2CA’s Unitree G1 with Dex3 hands, makes pour-over coffee at a prepared workstation in MuJoCo. The [nine-task workflow](docs/workflow.md) runs from picking up the empty mug through serving the coffee. It supports individual tasks, skipped steps and restarts from a measured state. This is a research step toward **Wozniak’s Coffee Test**.
+This project studies Wozniak’s Coffee Test with Prometheus, I2CA’s Unitree G1 with Dex3 hands. One [nine-task state machine](docs/workflow.md) and one local web console run on MuJoCo, [Isaac Sim](docs/isaacsim.md) and the physical robot. Only the [I/O adapter](robot_io.py) changes.
 
-[**Motion primitive reference**](docs/primitives.md) · [LaTeX table](docs/primitives.tex) · [Astra commands and results](demo/primitives/coffee.json) · [Earlier nine-task video](demo/workflow/head.mp4) · [Original request](docs/initial-prompt.md) · [Sources and wikis](docs/sources.md)
+**One click on Init tasks starts the selected sequence.** In either simulator, Astra can plan tasks 1–9 using camera images, measured feedback and motion primitives. The physical adapter currently supports arm positioning and a supervised empty-mug lift. It lacks the bilateral hand control and appliance feedback needed to continue. A blocked sequence keeps the last approved targets active under supervision.
 
-[![Two camera views of Prometheus holding the kettle by its handle and pouring into a dripper above a white mug](demo/cover.png)](demo/workflow/head.mp4)
+**The coffee tasks use the right hand throughout.** Both arms move for initial and rest positioning. The [default bench](docs/workflow.md#right-handed-layout) places the mug near the center, the filter slightly to the robot’s left and the kettle to its right.
 
-## Experiment with motion primitives
+The earlier [nine-task video](demo/workflow/head.mp4) and [Astra decisions](demo/primitives/coffee.json) document a separate simulation experiment with access to scene measurements. They provide no evidence of physical transfer or a live Astra run with this revision.
 
-GPT-6.3 Astra receives a head image, proprioception, sensor feedback and the device's available operations. It can propose short batches of numerical wrist and finger commands, inspect the outcome and adjust the next batch. The [local controller](motion_control.py) validates and interprets `pose`, `shift`, `hand`, `pivot`, `hold` and `wait_until`. The adapter supplies the available subset. The physical station uses a constrained pickup plan.
-
-Edit the [Astra prompts](prompts/README.md) in `prompts/`. The nine tasks share [one motion planner prompt](prompts/plan_motion_primitives.txt). The supervised RGB-D station has its own [mug pickup prompt](prompts/plan_mug_pickup.txt).
-
-```bash
-# Inspect capabilities without initializing a device or requesting inference.
-./prometheus --list-primitives
-./prometheus --real_robot true --list-primitives
-
-# Plan a simulated pickup from calibration and feedback, without example commands.
-./prometheus --sim --execute --headless --policy astra --only-task 1 --no-examples --cup .315 -.175
-
-# Try a different goal with only shift and hold available. Synthetic observations only.
-.venv/bin/python wrist_experiment.py --astra
-```
-
-The [research notes](docs/primitives.md#recorded-trials) compare a guided coffee run with two smaller experiments without demonstration sequences. The [simulator registry](simulators.py) currently includes MuJoCo. The adapter guide describes the work needed to add Isaac Sim.
+[Shared control](docs/shared-pickup.md) · [Operator guide](docs/real-robot.md) · [Primitive reference](docs/primitives.md) · [LaTeX table](docs/primitives.tex) · [Prompts](prompts/README.md) · [Original request](docs/initial-prompt.md) · [Sources and wikis](docs/sources.md)
 
 ## Try the nine tasks
 
-After [installation](#run-from-a-fresh-clone), use the following commands separately.
+After [installation](#run-from-a-fresh-clone), run these commands from the repository root. The checked-in [config.yaml](config.yaml) selects [Isaac Sim](docs/isaacsim.md) with preboiled water and skips tasks 3 and 4. The following commands use MuJoCo with cold water and all nine tasks, without editing the profile. Add `--video` to record the head feed.
 
 ```bash
-# Inspect all tasks, their order and the required starting state.
-./prometheus --list-stages
-
-# Run the complete simulation offline, with head video and checkpoints.
-./prometheus --config config/coffee-local.yaml
-
-# Run the simulation with GPT-6.3 Astra and the web console.
-./prometheus --execute --video
-
-# Test only task 2, starting with the mug already raised in the right hand.
-./prometheus --only-task 2 --resume demo/workflow/checkpoints/01-pick_up_mug.json \
-  --policy local --execute --headless
+./prometheus --simulator mujoco --turn-on-kettle --wait-for-boil --no-preboiled-kettle --execute --show-config
+./prometheus --simulator mujoco --turn-on-kettle --wait-for-boil --no-preboiled-kettle --execute --list-stages
+./prometheus --simulator mujoco --turn-on-kettle --wait-for-boil --no-preboiled-kettle --execute
 ```
 
-In the console, check the scene and selected tasks, then confirm and click **Start simulation**. Each task checks its entry condition and result. **Task 1 ends with the mug raised.** Task 2 places it under the filter. The sequence then switches on the kettle, waits for boiling, lifts the kettle, pours, returns the kettle to its base, lifts the filled mug and serves it.
+After the [optional Isaac Sim installation](docs/isaacsim.md), use `./prometheus --execute` for the configured sequence or [enable heating](docs/workflow.md#operate-the-handle-switch-in-simulation) for all nine tasks. A profile that omits `simulator` uses MuJoCo. The [physical operator guide](docs/real-robot.md) covers the DGX and its separate station calibration.
 
-The [Astra primitive run](demo/primitives/coffee.json) passed all nine checks in 63.01 simulated seconds. The mug received 99.95 mL with zero modeled spill. All 71 numerical commands matched the supplied demonstrations. Astra split placement into two batches. The linked video and bundled workflow checkpoints are from an earlier experiment. The [workflow guide](docs/workflow.md) explains how to resume from each checkpoint, assign the switch to a human and interpret the measurements.
+Watch the handle switch in [Isaac Sim](docs/media/isaacsim-handle-switch.mp4) and [MuJoCo](docs/media/mujoco-handle-switch.mp4). The earlier [Isaac Sim nine-task trial](docs/media/isaacsim-coffee.mp4) and its [measured results](docs/isaacsim.md#recorded-trial) used the old base switch. These tests used offline model responses.
 
-**Hardware scope.** The [physical operator guide](docs/real-robot.md) covers the DGX and real Prometheus. The physical controller supports one supervised empty-mug pickup. Tasks 2–9 currently record operator-confirmed external observations on the real robot. Autonomous control for those tasks is available in MuJoCo only.
+1. Check **SIM**, the live head camera and the measured arm position. Both simulators start at rest. Check that the hands are empty and open and that both arms have room to move.
+2. Select **Move to initial pose**. Wait for the measured initial posture. Before starting tasks you can also select **Return to rest pose** to reverse this move. Neither arm button calls Astra.
+3. Select **Init tasks** once. This sends images and measured feedback to Astra and authorizes automatic motion after local checks. The controller advances through the enabled rows in order, with no further clicks. Keep the original console tab open, including while **Thinking** and during the simulated boil, which takes about 268 seconds from cold.
+4. Supervise the robot until you select **Stop robot** or press Escape in the focused console and verify the stop. The 50 Hz servo maintains its last targets during planning, between tasks and after completion or a blocked prerequisite. Stopping can release a held object.
 
-## Develop one Astra controller for MuJoCo and Prometheus
+Click the live image or its header to [cycle through camera views](docs/workflow.md#camera-views). By default both simulators cycle through head color, head depth and a front view looking at Prometheus. The physical console cycles between color and depth when the D435i supplies both.
 
-Use the dedicated RGB-D station to develop and calibrate **task 1**. The same code observes the head RGB-D stream, joints, IMU and hand pressure, asks GPT-6.3 Astra for decisions and drives the right arm and Dex3. The adapter supplies the sensors, calibration and command transport.
+Switching to a terminal or resizing the browser does not request a stop. The controller still requests a stop if you close or reload the page, the heartbeat expires, video or telemetry goes stale, or a control fault occurs. A browser that suspends the page or slows its timers can interrupt the heartbeat.
+
+Model calls require an authenticated Codex CLI with access to `gpt-6.3-astra` and consume quota. [CLI discovery](gpt_cli.py) checks PATH and native OpenAI VS Code bundles on Linux x86-64 and ARM64. Check the [operator steps](docs/shared-pickup.md#try-it-on-the-simulator) and [state transitions](docs/workflow.md#state-transitions) before running.
+
+Choose a single command per session for a narrower experiment.
 
 ```bash
-./prometheus pickup --sim --execute --guide --review --video
+# Observe only with the shipped default profile.
+./prometheus
+
+# Move between arm poses and preview a plan for task 1 without executing it.
+./prometheus --only-task 1 --enable-poses
+
+# Lift the mug and hold it until stopped.
+./prometheus --only-task 1 --execute --video
+
+# All configured tasks, with optional checks during approach and the raised hold.
+./prometheus --execute --guide --review --video
 ```
 
-In the web console, select **Plan pickup with GPT-6.3**. At **Ready**, review the plan, tick the confirmation and click **Start simulated pickup** once. Keep the tab focused. Close the session with Ctrl+C in the terminal after the review. The terminal prints the run folder.
+`--headless` prints the private URL without launching a browser. The same motion buttons and heartbeat checks apply. The program prints the run directory. With `--video`, the head feed is saved as `head.mp4`. Keep the console URL and station data private.
 
-The final target holds the mug raised with the fingers closed. The controller sends no command to lower or release it. In the [simulated primitive trial](demo/primitives/pickup.json) the final lift was 48.77 mm. After the bounded hold the station latches a stop. Physical grip may weaken, so the operator must verify the actual result.
+## Experiment with motion primitives
 
-[Shared controller and transfer guide](docs/shared-pickup.md) · [Simulated pickup video](demo/primitives/pickup.mp4) · [Astra review frames](demo/primitives/pickup-review.png)
+- **Astra** localizes the rim and proposes a [bounded six-command lift](docs/shared-pickup.md#the-six-command-pickup-profile). It can veto closure with `--guide` and assess four images with `--review`. For tasks 2–9, [run_goal](task_policy.py) supplies the goal, fresh observations, available primitives and numerical examples. Astra chooses whether to act, observe, finish or stop. The controller independently checks each result.
+- **The local controller** checks the proposal, solves inverse kinematics on an independent robot and table model, retimes the path, checks the operator lease and monitors contact, posture, tracking and motor health. Its kinematics buffers contain no coffee objects.
+- **Robot I/O** supplies calibrated head RGB-D, joint position and velocity, IMU, right hand pressure, stop state and motor temperatures. It accepts bounded joint and gravity targets. Both [simulator adapters](simulators.py) also model [thermal channels](sim_telemetry.py), left-hand feedback and bench instruments such as contact switches, a scale and flow sensors. See the [MuJoCo](sim_appliance.py) and [Isaac Sim](isaac_sensors.py) implementations. Simulation coordinates and offline audit data stay outside the planner.
 
 ## Configure a run
 
-The launcher reads [config.yaml](config.yaml) from the repository. Every option has an English comment. The default device is MuJoCo, with all nine tasks enabled and execution disabled. `./prometheus` opens a preview. Select a tool such as `pickup` or `watch` explicitly on the command line.
+[config.yaml](config.yaml) lists defaults, units and existing limits. A named profile replaces the repository file. Omitted fields use built-in defaults. In a partial `tasks` section, omitted tasks are disabled. CLI flags override that selection. Use `--only-task`, `--start-at` or individual switches without changing controllers.
 
 ```bash
-# Review the same settings on either device without opening a connection.
-./prometheus --show-config
-./prometheus --real_robot true --show-config
+./prometheus --config config/coffee-assisted.yaml --list-stages
+./prometheus --config config/coffee-local.yaml --show-config
+./prometheus --only-task 1 --cup .260 -.065 --execute --level-table
+./prometheus --start-at 2 --list-stages
 ./prometheus --real_robot true --start-at 2 --list-stages
-
-# Skip the physical switch action in the simulation and supply a human start event.
-./prometheus --config config/coffee-assisted.yaml --policy local --headless
-
-# Supervised RGB-D trial with guidance, review and video.
-./prometheus pickup --config config/pickup-sim.yaml
 ```
 
-- **Task selection.** Use the YAML `tasks` map. An omitted section selects all nine tasks. In a partial map only entries set to `true` run. The execution order is fixed. Use `--only-task`, `--start-at` and `--resume` for [individual experiments](docs/workflow.md#resume-a-simulation).
-- **Precedence.** CLI flags override the selected YAML file. A named `--config FILE` replaces the repository file. Missing values use built-in defaults. `--no-video` turns off a configured recording and `--headless` suppresses browser launch. Use `./prometheus coffee --help` for all task switches.
-- **Pickup limits.** The [limits section](docs/real-robot.md#configure-pickup-limits) groups the existing checks by purpose. Override individual YAML fields in the selected profile and restart the station. Use `./prometheus pickup --real_robot true --show-config` to inspect the resolved values offline.
-- **Migration.** Move shared options such as `video`, `open-browser`, `robot-host` and `execute` to the top level. Replace `pickup.real` with `real_robot`. Remove `command`, `through` and `stages` from YAML. The former five-stage numbers differ from the nine task IDs. Copy the new default file when migrating an old profile.
-- **Paths.** A relative profile path starts at the caller's directory. Other relative paths start at the repository root. Keep private files in the ignored `config/local/` directory. Existing installations need PyYAML. Update with `uv pip install --python .venv/bin/python -r requirements.txt`.
-- **Device.** Select Prometheus explicitly with `--real_robot true` on the CLI for the whole run. The profile's execution setting still applies. Use `--no-execute` to disable pickup execution. `--enable-poses` opens a separate supervised physical preparation session. Read the [operator guide](docs/real-robot.md) before connecting.
+The assisted profile skips the kettle switch. Task 4 still needs measured evidence of heating. Skipping a task cannot supply its result. A [resume file](docs/workflow.md#resume-a-simulation) is a measurement reference. It never restores simulated state, replays targets or authorizes motion.
+
+The old `pickup`, `pickup-check`, `local`, `head` and `gpt` subcommands have been removed. Use `./prometheus --config FILE` directly. Older files with a `pickup` group are read as `supervision` without changing task selection. Profiles with simulation policies, automatic assistance or demonstration options need those keys removed. Use `--show-config` to check the result.
+
+## Physical G1 and the web console
+
+Review the [DGX procedure](docs/real-robot.md) first. Select physical I/O explicitly on the command line with `--real_robot true`. The alias `--real-robot` and either spelling without a value also select hardware. Check the selected profile for `execute` and `enable-poses` before connecting. For an authorized read-only session, start with the following commands.
+
+```bash
+./prometheus --real_robot true --no-execute --no-enable-poses --show-config
+./prometheus --real_robot true --no-execute --no-enable-poses
+```
+
+Preserve the measured profiles in `config/local/`. Check locally before sharing real images or telemetry with a model. The [supervised trial](docs/real-robot.md#one-supervised-trial) requires exclusive control and an on-site operator with the physical stop in reach. The [shared arm trajectory](docs/shared-pickup.md#arm-positioning) remains unverified on the physical robot. Physical arm positioning requires both hands open and empty, a calibrated D435i and a measured bench. Both `--enable-poses` and `--execute` require local profiles and reject calibration and bench overrides on hardware. The controller holds the measured waist position and keeps joint 20 passive. Never rearm automatically.
+
+## Run from a fresh clone
+
+The robot model, coffee station, 120 mesh and texture files, control code and sample episode are included. MuJoCo and the offline console work without sibling repositories, private model weights or robot services. [Isaac Sim](docs/isaacsim.md) adds a separate Python 3.11 environment and uses the coffee models in the adjacent `UnifoLM-WLA-Prometheus` checkout.
+
+The offline tests and episode verifier run on Ubuntu 26.04 (x86-64) and Ubuntu 24.04 (ARM64, DGX Spark) with Python 3.12. MuJoCo uses EGL for offscreen rendering and GLFW for interactive windows. Install an EGL implementation, OpenGL and the DejaVu fonts. The following example uses [uv](https://docs.astral.sh/uv/).
+
+```bash
+git clone https://github.com/i2ca/prometheus-auto-coffee.git
+cd prometheus-auto-coffee
+uv venv --python 3.12
+uv pip install -r requirements.txt
+./prometheus test
+./prometheus verify
+```
+
+If you already have Python 3.12 with venv, you can use `python3.12 -m venv .venv` and `.venv/bin/python -m pip install -r requirements.txt` instead of the two uv commands.
+
+## Offline verification
+
+```bash
+./prometheus test test_workflow.py test_robot_io.py test_sim_body.py test_sim_telemetry.py
+./prometheus test test_primitive_replay.py
+./prometheus watch
+./prometheus verify
+```
+
+The first test group covers the current workflow. The second reproduces the historical simulation using saved Astra replies. `watch` plays archived clips. `verify` checks recorded evidence. Neither command opens a robot session.
 
 ## What happened in the recorded five-stage run
 
@@ -108,107 +133,6 @@ The liquid model recorded **75.26 mL in the mug** at the end of the run. Of the 
 In the [stage 4 close-up](demo/videos/04-kettle.mp4), the index and middle fingers curl through the opening. The thumb closes from the opposite side and seats the handle against the palm. The inset highlights the handle in orange and the fingers in blue, then shows the thumb from the other side. These colors are used only in playback. Run `./prometheus watch --stage 4` to inspect the grasp offline.
 
 The [handle check](handle.py) stops the simulation before lifting if any of the three fingers or the palm misses the handle, or if the index and middle fingers fail to pass through the opening. The [grasp guide](docs/skills.md#kettle-handle-grasp) explains the geometric assumptions and how the simulator checks the grip while pouring.
-
-## Run from a fresh clone
-
-The robot model, coffee station, 120 mesh and texture files, control code and sample episode are included. The simulation and offline console work without sibling repositories, private model weights or robot services.
-
-The offline tests and episode verifier run on Ubuntu 26.04 (x86-64) and Ubuntu 24.04 (ARM64, DGX Spark) with Python 3.12. The simulator uses EGL for offscreen rendering and GLFW for interactive windows. Install an EGL implementation, OpenGL and the DejaVu fonts. The following example uses [uv](https://docs.astral.sh/uv/).
-
-```bash
-git clone https://github.com/i2ca/prometheus-auto-coffee.git
-cd prometheus-auto-coffee
-uv venv --python 3.12
-uv pip install -r requirements.txt
-./prometheus test
-./prometheus verify
-```
-
-If you already have Python 3.12 with venv, you can use `python3.12 -m venv .venv` and `.venv/bin/python -m pip install -r requirements.txt` instead of the two uv commands.
-
-| Command | What it does |
-| --- | --- |
-| `./prometheus local` | Open the workflow console with offline simulation enabled. |
-| `./prometheus gpt --video` | Request Astra decisions and record the simulated head feed. |
-| `./prometheus --execute --headless --only-task 1 --policy local` | Run just the full-scene empty-mug lift and save its checkpoint. |
-| `./prometheus locate` | Find landmarks using Astra and compare against the simulated fixture. |
-| `./prometheus watch` | Play the five-stage archive. Space pauses, 1–5 select a clip, 0 returns to the sequence and Esc closes the player. |
-| `./prometheus head --through 5 --video` | Reproduce the archived head-camera experiment. |
-| `./prometheus head --dashboard-demo --open-browser` | Try the original pickup console with a recorded image and model reply. |
-| `./prometheus configure` | Prepare a private bench template under `config/local/` offline. |
-| `./prometheus verify runs/EPISODE` | Verify a complete recording in the archived five-stage format. |
-
-New runs use separate directories under `runs/`. The launcher leaves the [reference recordings](demo/) intact.
-
-### Physical G1 and the web console
-
-Run the console on the DGX and open the full private URL printed by the launcher. In **Shadow** it reads existing [Jetson services](docs/real-robot.md#required-jetson-services) over ZMQ and HTTP. A camera alone supports pixel localization. Path checks also need fresh bridge telemetry, a matching camera profile and measured bench data.
-
-The [nine-task console](docs/workflow.md#one-device-per-run) uses a single selected device. After a supervised physical pickup in a multi-task session, a confirmed stop and measured reference allow the launcher to close the pickup station and open a separate read-only observation console. Use the new URL printed in the terminal. There is no automatic rearm.
-
-**Robot feedback** shows the peak motor average and separate casing and winding readings. The [application interlock](docs/real-robot.md#motor-temperatures) requires casing temperatures below 75 °C and winding temperatures below 90 °C for the upper body. The display warns at 60 °C casing. These defaults are in `limits.thermal` in [config.yaml](config.yaml). Check both channels in Shadow after any change.
-
-The [operator guide](docs/real-robot.md) covers [private station files](docs/real-robot.md#private-station-files), the bundled [nominal D435i mount](config/g1-d435i-mount.urdf) for Shadow and the separate supervised D435i trial. Keep measurements, calibration and captures local. The integrated physical pickup has not been tested end to end. All five-stage demos and measurements here are simulated.
-
-#### Real mug pickup workflow
-
-Run `./prometheus pickup --real_robot true` to open a real, read-only stage 1 session. **Locate mug** works at rest. In Shadow, the D435i estimates the tabletop plane from each depth capture and computes the local table height relative to the pelvis at the mug. The rim adds the measured mug height. See [height diagnostics](docs/real-robot.md#diagnose-grasp-height-without-motion) for the IMU comparison. The experimental `./prometheus pickup --real_robot true --execute --level-table` session uses this correction with an independent vertical height check. Omitting `--level-table` during execution selects the fixed bench profile.
-
-**Plan pickup with GPT-6.3** requires the measured right arm in the team's initial pose with the right hand open. It obtains a new image for localization. After a valid metric fit, it sends the same image again along with the measured rim, right arm, right Dex3, waist and IMU data. Astra can request a new observation, propose six constrained numerical primitives with independent approach timings, or stop. See [optional in-motion guidance and post-trial review](docs/shared-pickup.md#what-astra-decides). Local code checks fresh sensor readings, computes the path from the measured joints and verifies it again. The local controller computes the joint trajectories and motor commands. Planning never sends actuator commands.
-
-**Base tilt / limit** shows the larger absolute value of IMU roll and pitch. The default `limits.posture.base_tilt_rad` allows up to 0.075 rad per axis. A successful pose check lets the operator request planning. The D435i compares RGB and depth centers in one capture using `limits.station.rgb_depth_delta_mm` (default 15 mm). The separate `limits.station.rim_drift_mm` checks rim movement between captures (default 4 mm).
-
-Run `./prometheus pickup --real_robot true --enable-poses` for **Real poses · Pickup planning only**. The console opens without moving the robot. A local operator can request **Move to initial pose** from measured rest or **Return to rest pose** from the measured initial pose. Both presets move **both arms, both hands and the waist**. Check the [operator procedure](docs/real-robot.md#initial-pose-on-prometheus) before confirming either preset.
-
-For [one supervised physical trial](docs/real-robot.md#one-supervised-trial), run `./prometheus pickup --real_robot true --execute`. The same console offers **Move to initial pose** from rest and **Return to rest pose** from initial before the trial. After a preset, follow the local bridge recovery procedure and verify the initial pose before planning. The operator must have exclusive control, a clear workspace and the hardware stop within reach. Launching the console sends no motion command. Select **Plan pickup with GPT-6.3** to compute a fresh plan. Review the result, confirm locally and click **Start pickup** once. Only the right hand attempts the grasp. The controller supports the measured left arm posture with joint 20 passive. No saved preview can start a trial. The console never rearms the bridge.
-
-#### Resume at a later physical task
-
-Use `./prometheus --real_robot true --start-at 2 --list-stages` to preview the remaining tasks without connecting. Read [Observe task boundaries](docs/real-robot.md#observe-task-boundaries) before connecting. A physical checkpoint provides a reference for current measurements. The operator must still verify the posture, grasp and scene locally.
-
-#### Connect to Prometheus
-
-The team's Jetson launcher is `~/Script_Prometheus_int/init_prometheus-vla.sh` on `ssh unitree@192.168.123.164`. It starts cameras, diagnostics on port 8095 and the v3 bridge. It can change control mode and issue motor commands. Leave it running if the local operator has already started it. For [camera-only operation](docs/real-robot.md#if-the-console-is-waiting-for-the-head-camera), the bridge can remain off.
-
-Open the read-only console from a terminal on the DGX. The shortcut selects an available loopback port and accepts no motion flags.
-
-```bash
-cd ~/humanoid/prometheus-auto-coffee
-./prometheus pickup-check --real_robot true
-```
-
-Check **Shadow · Motion off** and **Live**. **Locate mug** sends one frame to GPT-6.3. The page shows the wait time, keeps the head feed live and offers the selected still below the camera. With telemetry, a matching camera profile and bench geometry, the rim coordinates are X forward, Y left and Z up in millimeters from the pelvis. Z comes from table height plus mug height. A nominal URDF mount gives an estimate that needs independent verification.
-
-With fresh telemetry and a calibrated D435i, the yellow outline shows the allowed rim center region in the live image. It does not account for obstacles or guarantee reach. The overlay is drawn by the browser and stays out of the image sent to GPT.
-
-Check **Robot feedback → Starting pose**. **Shadow OK** means the posture passes the initial checks. **Check pose** lists the issues. Shadow starts with measured joint positions and plans only the right arm and right Dex3. No recording pose is required. **Right-hand path checked** confirms the model checks only. The physical robot receives no motion commands.
-
-#### Adjust the physical station
-
-- **Right Dex3.** The operator confirmed a contact threshold of 1.922 kPa for lifting this empty mug. The active value belongs in `contact_kpa` in `config/local/bench.json`. Keep the validation record in `config/local/dex3-contact.json`. The physical trial checks both files against `limits.contact.validated_kpa`. For an unvalidated candidate, leave `contact_kpa` null and use `shadow_contact_kpa` for previews only.
-- **Calibrated D435i.** The DGX reads the private `config/local/head-d435i.json` by default. Preserve it when it contains a measured pose. Importing the URDF with `--replace` overwrites that pose. See the [coordinate convention and verification procedure](docs/real-robot.md#d435i-head-mount-in-shadow).
-- **Camera.** The nominal head mount in [config/g1-d435i-mount.urdf](config/g1-d435i-mount.urdf) places the D435 link 57.62 mm forward, 17.53 mm left and 429.87 mm above the torso origin, pitched 47.6° down. To adjust it, copy the file into `config/local/`, edit `xyz` in meters and `rpy` in radians, then [import that copy](docs/real-robot.md#d435i-head-mount-in-shadow). The active profiles are `config/local/head-d435i.json` and `config/local/head-zed.json`. Verify nominal XY independently.
-- **Table and mug.** The application reads `config/local/bench.json`. Enter the signed height of the tabletop relative to the pelvis origin in meters, positive upward. The corrected measurement of 58 mm above the pelvis gives `table_z_m = 0.058`. An 83 mm mug then places the rim at Z = +141 mm. Keep measurement notes in `config/local/bench-measurements.json`. The earlier floor estimate is superseded. Leave `contact_kpa` null until validated for this hand. Restart the idle console after bench changes.
-- **Measured 70 mm mug.** For the operator's 83 mm tall mug, use `mug_diameter_m = 0.070` and `mug_height_m = 0.083`. The right-hand approach uses the measured rim and adjusts the wrist offset for the change in radius. The recorded simulation retains its original 80 mm mug. See the [vision thresholds and diagnostics](docs/real-robot.md#measure-and-check-a-path-without-motion).
-
-### Choose who turns on the kettle
-
-Use `./prometheus --execute --no-turn-on-kettle --human-kettle` in MuJoCo. The [assisted profile](config/coffee-assisted.yaml) stores that selection. The simulated operator turns on the kettle after placement. Task 4 waits for cutoff. With the physical adapter, the local operator verifies the actual switch and heater state.
-
-### Head-camera localization
-
-Use the [head-camera guide](docs/head-vision.md) to test `vision.locate_gpt()`, inspect an existing photograph without moving the robot, or compare the results with simulated positions. The archived `head --through 5` mode sends five unmarked head-camera images to GPT-6.3 Astra when the robot performs all five stages, or four with human assistance. The control code estimates bench coordinates from the returned pixels, camera calibration and utensil dimensions. The real kettle has a handle-mounted switch. The simulation still uses a switch on its base. See the [annotated frame](demo/head/nominal.png) and [head-mode simulation with assisted heating](demo/head/sequence.mp4).
-
-### How GPT controls the five-stage archive
-
-The reference episode uses the **Codex CLI** with an authenticated account that can access `gpt-6.3-astra`. The optional GPT mode makes eight calls, uses account quota and sends simulated camera panels, task instructions and the completed command history to the model. Inference pauses the simulation clock. The local mode and video playback work offline.
-
-Run `./prometheus gpt --through 5 --video` from a regular terminal or VS Code. The simulator prints the selected Codex executable at startup. It first checks `PATH`. On Linux x86-64 and ARM64 it can also use the newest native executable bundled with the OpenAI extension in `~/.vscode/extensions/`. If neither is available, install the standalone Codex CLI and run `codex login`.
-
-1. [Vision](vision.py) finds circular features by color and shape in a calibrated overhead RGB view. Letters identify targets on the camera panel.
-2. [The visual policy](policy.py) asks the model to select one command and target using that panel, the head camera, an external view and a close-up. See the [image before pouring](demo/decisions/07.png), [instructions](demo/decisions/07.txt) and [response](demo/decisions/07.json).
-3. [The runner](run.py) enforces the requested order and stops on incompatible choices or failed stage checks. [Motion skills](skills.py) generate the wrist paths. [The controller](engine.py) solves inverse kinematics and applies torque-limited proportional and derivative control. The model selects high-level commands. The controller computes the individual motor commands.
-4. [The monitor](monitor.py) uses simulator state to evaluate contacts, heating, alignment and flow. The mug and kettle move through contact with the hands and supports. Both are free bodies throughout the episode.
 
 ### Reproducibility and hardware scope
 

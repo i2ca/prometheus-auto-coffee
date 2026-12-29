@@ -1,7 +1,7 @@
 """Project WLA head images in the measured pelvis frame.
 
 The ZED's servo_camera.json already accounts for inversion, eye swap, resize
-and letterboxing. The shadow-only D435i uses its own calibration and padding.
+and letterboxing. The D435i uses its own calibration and padding.
 All positions, including the horizontal target plane, are in meters.
 """
 
@@ -271,10 +271,14 @@ def d435i_from_urdf(data, path):
     return profile
 
 
-def _d435i_profile(path, frame):
+def _d435i_data(path):
     if not path:
         raise ValueError("Missing D435i camera-to-torso calibration")
-    data = _read_calibration(path, "D435i")
+    return _read_calibration(path, "D435i")
+
+
+def validate_d435i(data, frame):
+    """Check a decoded camera profile against live color, intrinsics and sensor identity."""
     k = d435i_matrix(frame, _d435i_intrinsics(data))
     serial = frame.intrinsics.get("serial")
     if serial is not None and data.get("serial") and str(serial) != data["serial"]:
@@ -284,16 +288,21 @@ def _d435i_profile(path, frame):
 
 def read_d435i(path, frame):
     """Check D435i calibration against the stream without needing body telemetry."""
-    k, r_ct, t_ct, _ = _d435i_profile(path, frame)
+    k, r_ct, t_ct, _ = validate_d435i(_d435i_data(path), frame)
     return k, r_ct, t_ct
 
 
 def d435i_uses_nominal_mount(path, frame):
     """Validate the live profile and identify estimates derived from the URDF."""
-    return _d435i_profile(path, frame)[3]
+    return validate_d435i(_d435i_data(path), frame)[3]
 
 
 def load_d435i(path, q, frame):
-    """Build the shadow-only D435i projection using measured waist angles."""
-    k, r_ct, t_ct, nominal = _d435i_profile(path, frame)
+    """Build the D435i projection from a private local profile."""
+    return d435i_projector(_d435i_data(path), q, frame)
+
+
+def d435i_projector(data, q, frame):
+    """Build a projection from the selected sensor's calibration and measured waist."""
+    k, r_ct, t_ct, nominal = validate_d435i(data, frame)
     return D435iCamera(k, *_camera_pose(q, r_ct, t_ct), nominal_mount=nominal)

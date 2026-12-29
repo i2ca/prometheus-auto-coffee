@@ -1,7 +1,6 @@
-# The operator handles the switch. The robot still waits for the boil.
+# Task 4 requires measured heating. A cold kettle blocks the sequence if task 3 is skipped.
 real_robot: false
 execute: true
-human-kettle: true
 tasks:
   pick_up_mug: true
   place_mug_under_filter: true

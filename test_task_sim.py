@@ -5,13 +5,13 @@ from threading import Event
 import numpy as np
 import pytest
 
-import task_sim
+from archive import full_scene as task_sim
+from archive.full_scene import SimTasks
 from engine import TABLE, Sim
 from monitor import Bench, tilt
 from serving import SERVE_XY
 from task_checkpoint import restore_checkpoint
 from task_machine import KEYS, TASKS, Blocked, Machine, plan
-from task_sim import SimTasks
 
 
 def session(folder, resume=None, human=False):

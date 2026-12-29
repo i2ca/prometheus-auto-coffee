@@ -7,7 +7,7 @@ import pytest
 import yaml
 
 import launcher
-import real
+import robot_io
 from cli_config import DEFAULT_FILE, DEFAULTS, load, resolve
 from task_machine import KEYS
 
@@ -23,12 +23,24 @@ def launch(cwd, *args, success=True):
     return result.stderr
 
 
-def test_repository_defaults_apply_from_another_directory(tmp_path):
-    assert load(DEFAULT_FILE) == DEFAULTS
+def test_repository_profile_applies_from_another_directory(tmp_path):
     (tmp_path / "config.yaml").write_text("port: 7777")
     shown = yaml.safe_load(launch(tmp_path, "--show-config"))
-    assert shown == DEFAULTS and list(shown["tasks"]) == list(KEYS)
-    assert "command" not in shown and "real" not in shown["pickup"]
+    assert shown == load(DEFAULT_FILE) and list(shown["tasks"]) == list(KEYS)
+    assert "command" not in shown and "real" not in shown["supervision"]
+
+
+@pytest.fixture
+def empty_profile(tmp_path):
+    path = tmp_path / "empty.yaml"
+    path.write_text("{}\n")
+    return path
+
+
+def test_empty_profile_uses_builtin_defaults(empty_profile):
+    shown = yaml.safe_load(launch(empty_profile.parent, "--config", empty_profile, "--show-config"))
+    assert shown == DEFAULTS
+    assert shown["simulator"] == "mujoco" and all(shown["tasks"].values())
 
 
 @pytest.fixture
@@ -64,7 +76,7 @@ def test_overrides_and_no_file_mutation(profile):
         "--show-config",
     )
     opts = yaml.safe_load(shown)
-    assert opts["execute"] and opts["pickup"]["guide"] and opts["pickup"]["review"]
+    assert opts["execute"] and opts["supervision"]["guide"] and opts["supervision"]["review"]
     assert opts["scene"]["cup"] == [0.32, -0.18] and opts["port"] == 8123
     assert not opts["video"] and not opts["open-browser"]
     opts = yaml.safe_load(
@@ -79,7 +91,7 @@ def test_overrides_and_no_file_mutation(profile):
         )
     )
     assert opts["scene"]["cup"] is None and opts["port"] == 0 and opts["video"]
-    assert not opts["execute"] and not any(opts["pickup"].values())
+    assert not opts["execute"] and not any(opts["supervision"].values())
     assert profile.read_bytes() == before
 
 
@@ -91,27 +103,31 @@ def test_same_profile_selects_one_device_for_all_tasks(profile, flag):
     assert physical == sim | {"real_robot": True}
     assert [task.id for task in launcher.selection(sim)] == [KEYS[1], KEYS[3]]
     text = launch(profile.parent, "--config", profile, flag + "=true", "--list-stages")
-    assert "Physical Prometheus" in text and "MuJoCo" not in text
-    assert text.index(KEYS[1]) < text.index(KEYS[3]) and "external observation" in text
-    assert "MuJoCo" in launch(profile.parent, flag, "false", "--list-stages")
+    assert "Prometheus" in text and "MuJoCo" not in text
+    assert text.index(KEYS[1]) < text.index(KEYS[3]) and "I/O unavailable" in text
+    assert "MuJoCo" in launch(profile.parent, "--config", profile, flag, "false", "--list-stages")
 
 
 def test_device_specific_profiles_never_cross_the_adapter_boundary(profile):
     for physical in (True, False):
-        opts = resolve("pickup", load(profile), ["--real_robot", str(physical), "--list-stages"])
-        args = real.parse(launcher.station_args(opts, pickup=True))
+        opts = resolve("coffee", load(profile), ["--real_robot", str(physical), "--list-stages"])
+        args = robot_io.settings(opts, execute=True)
         assert args.real == physical and args.sim != physical
         assert args.execute and args.review and args.guide and args.port == 8123
         assert args.cup == (None if physical else [0.310, -0.170])
-    opts = resolve(
-        "pickup",
-        load(profile) | {"robot-host": "192.0.2.1", "bench": "private.json"},
-        ["--sim", "--no-execute"],
-    )
-    assert all(
-        "private" not in v and "192.0.2.1" not in v
-        for v in launcher.station_args(opts, pickup=True)
-    )
+        shared = robot_io.controller_settings(args)
+        assert not any(
+            hasattr(shared, key) for key in ("cup", "robot_host", "simulator", "calibration")
+        )
+
+
+def test_old_group_is_only_a_profile_migration_and_cannot_select_a_task(profile):
+    shown = yaml.safe_load(launch(profile.parent, "--config", profile, "--show-config"))
+    assert "pickup" not in shown and shown["supervision"]["guide"]
+    assert not shown["tasks"]["pick_up_mug"]
+    with profile.open("a") as stream:
+        print("supervision: {guide: true}", file=stream)
+    launch(profile.parent, "--config", profile, "--show-config", success=False)
 
 
 def test_fresh_start_selection_and_skipping(profile):
@@ -156,8 +172,8 @@ def test_invalid_file_never_falls_back_to_defaults(tmp_path, entry):
 @pytest.mark.parametrize(
     "args",
     [
-        ("pickup", "--sim", "--real_robot", "true"),
-        ("pickup", "--open-browser", "--headless"),
+        ("--sim", "--real_robot", "true"),
+        ("--open-browser", "--headless"),
         ("head", "--dashboard-demo", "--real"),
         ("--only-task", "0"),
         ("--start-at", "ten"),
@@ -179,10 +195,26 @@ def test_no_yaml_can_open_hardware_without_opt_in(profile, monkeypatch):
             launcher.main([cmd, "--config", str(profile)])
 
 
-def test_no_real_fallback_to_sim_when_selected(profile):
-    for command in ("local", "gpt", "head", "coffee"):
-        out = launch(profile.parent, command, "--real_robot=true", "--list-stages")
-        assert "Physical Prometheus" in out and "MuJoCo" not in out
+@pytest.mark.parametrize("command", ["local", "gpt", "head", "pickup", "pickup-check", "stages"])
+def test_shortcuts_are_not_commands(profile, command):
+    out = launch(profile.parent, command, "--list-stages", success=False)
+    assert "Unknown command" in out
+
+
+def test_same_selection_and_explicit_adapter_capabilities(empty_profile):
+    args = ["--config", empty_profile, "--list-stages"]
+    for flags in ([], ["--execute"], ["--start-at", "2", "--execute"]):
+        physical = launch(empty_profile.parent, *args, "--real_robot=true", *flags)
+        simulated = launch(empty_profile.parent, *args, *flags)
+        assert "Prometheus" in physical and "MuJoCo" in simulated
+        if "--execute" in flags:
+            assert simulated.count("Astra") == (8 if "--start-at" in flags else 9)
+            assert physical.count("I/O unavailable") == 8
+        for real_row, sim_row in zip(
+            physical.splitlines()[1:10], simulated.splitlines()[1:10], strict=True
+        ):
+            assert real_row.split()[:2] == sim_row.split()[:2]
+            assert ("skipped" in real_row) == ("skipped" in sim_row)
 
 
 def test_missing_profile_and_repeated_selector(tmp_path):
@@ -219,27 +251,30 @@ def test_pose_preparation_cannot_override_a_later_start(tmp_path):
     assert "Pose preparation requires task 1" in error
 
 
-def test_primitive_manifests_and_allowlists(tmp_path):
+def test_primitive_manifests_and_allowlists(tmp_path, empty_profile):
     import json
 
     def manifest(*args):
-        return json.loads(launch(tmp_path, *args, "--list-primitives"))
+        return json.loads(launch(tmp_path, "--config", empty_profile, *args, "--list-primitives"))
 
     session = manifest()
     assert session["device"] == "MuJoCo"
-    assert list(session["operations"]) == ["pose", "shift", "hand", "pivot", "hold", "wait_until"]
-    assert session["operations"]["wait_until"]["frames"] == ["boiled", "drained"]
+    assert session["max_batch"] == 10
+    assert session["operations"]["wait_until"]["timeout_range_s"] == [0.1, 360]
+    assert "pivot" in session["operations"]
     hardware = manifest("--real_robot", "true")
     assert hardware["device"] == "Prometheus"
-    assert hardware["operations"] == manifest("pickup")["operations"]
+    assert hardware["max_batch"] == 6
     assert set(hardware["operations"]) == {"pose", "hand", "shift", "hold"}
     assert set(manifest("--primitives", "shift,hold")["operations"]) == {"shift", "hold"}
-    args = ["--show-config", "--no-examples", "--max-decisions", "6", "--primitives", "shift,hold"]
-    opts = yaml.safe_load(launch(tmp_path, *args))
-    assert (
-        opts["primitives"] == ["shift", "hold"]
-        and opts["max-decisions"] == 6
-        and not opts["examples"]
+    launch(
+        tmp_path,
+        "--config",
+        empty_profile,
+        "--primitives",
+        "shift,hold",
+        "--list-stages",
+        success=False,
     )
 
 
@@ -248,7 +283,12 @@ def test_primitive_manifests_and_allowlists(tmp_path):
     [
         ("--primitives", "move_joint"),
         ("--primitives", "shift,shift"),
-        ("--max-decisions", "99"),
+        ("--policy", "local"),
+        ("--no-examples",),
+        ("--through", "1"),
+        ("--dashboard-gpt",),
+        ("--pickup",),
+        ("--real",),
         ("--simulator", "isaac"),
         ("--max-decisions", "1"),
     ],

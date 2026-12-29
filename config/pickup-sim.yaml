@@ -1,10 +1,18 @@
-# Just the first task. Use ./prometheus pickup --config config/pickup-sim.yaml
-# for the supervised RGB-D controller on either device.
+# Use ./prometheus --config config/pickup-sim.yaml for the shared workflow.
+# Add --only-task 1 to select just the supervised lift.
 real_robot: false
 execute: true
 video: true
 tasks:
-  pick_up_mug: true
-pickup:
+  pick_up_mug: true             # 1. Grasp the empty mug and finish with it raised.
+  place_mug_under_filter: true  # 2. Place the held mug under the filter, release and withdraw.
+  turn_on_kettle: true          # 3. Switch on the seated kettle and verify heating started.
+  wait_for_boil: true           # 4. Wait for boiling and automatic shutoff.
+  pick_up_kettle: true          # 5. Grasp the handle and lift the hot kettle upright.
+  pour_water: true              # 6. Pour over the grounds and straighten to stop the flow.
+  return_kettle: true           # 7. Reseat on the original base, release and let coffee drain.
+  pick_up_coffee: true          # 8. Slide the filled mug clear of the stand and lift it.
+  serve_coffee: true            # 9. Set down at the serving position, release and clear the hand.
+supervision:
   guide: true
   review: true

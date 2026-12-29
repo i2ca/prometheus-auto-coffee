@@ -2,7 +2,15 @@
 
 The team reviewed both I2CA repositories and their GitHub wikis on 18 December 2026. The code links below point to the revisions used for the simulation. Wiki links open the current pages, so each section also records the wiki revision reviewed.
 
-## Components used in this simulation
+## Current I/O adapters
+
+[Arm positioning](shared-pickup.md#arm-positioning) uses a [local trajectory](../pose_motion.py) and [common controller](../initial_pose.py) across all adapters. The physical adapter reads the panel’s busy status before acquiring the arms. It never dispatches a Jetson pose routine.
+
+The [v3 command and panic service](https://github.com/i2ca/UnifoLM-WLA-Prometheus/blob/61afdd5525e1996dc859b378e3f00029b3f3c14d/lerobot-ext/robo_g1/dex3_g1_server_v3_panico.py) informs the simulated stop latch. The [Jetson launch script](https://github.com/i2ca/UnifoLM-WLA-Prometheus/blob/61afdd5525e1996dc859b378e3f00029b3f3c14d/lerobot-ext/robo_g1/init_prometheus-vla.sh) supplies the firm-grip defaults for the [simulated hand drive](../sim_dex3.py). See the [shared controller](shared-pickup.md) for the scope of the emulation.
+
+The [Isaac Sim adapter](isaacsim.md) uses the visual models and fixed-base G1 selection from [lw_cafe](https://github.com/i2ca/UnifoLM-WLA-Prometheus/tree/6c385e31553211f08b45afd7073131e52db5316b/lw_cafe). Its [asset installer](../tools/isaac_assets.py) pins four Unitree USD layers. The [scene builder](../isaac_scene.py) adjusts the visuals and authors collision geometry in memory for the shared 70 mm mug and bench.
+
+## Components used in the historical simulation benchmark
 
 | Component | Upstream source | How this project uses it |
 | --- | --- | --- |
@@ -28,7 +36,7 @@ The earlier [coffee sequence script](https://github.com/i2ca/prometheus-vla/blob
 
 [Wiki home](https://github.com/i2ca/UnifoLM-WLA-Prometheus/wiki) · reviewed revision `f0299228ba1169e9508b2aaa39769debdec4c391`
 
-The [v1 simulation guide](https://github.com/i2ca/UnifoLM-WLA-Prometheus/wiki/Simulacao) describes a fixed pelvis, head and wrist cameras, and a bridge that exposes the same ports as the real robot. This project runs directly in MuJoCo and does not start that bridge. The [v2 simulation and model guide](https://github.com/i2ca/UnifoLM-WLA-Prometheus/wiki/Simulacao-e-Modelos) reported that the compiled v2 scene was pending publication at the time of review. The WLA v15 server uses private weights and lists a 24 GB NVIDIA GPU requirement. This project uses the portable Ψ0 scene and runs without that server or its weights.
+The [v1 simulation guide](https://github.com/i2ca/UnifoLM-WLA-Prometheus/wiki/Simulacao) describes a fixed pelvis, head and wrist cameras, and a bridge that exposes the same ports as the real robot. Both simulator adapters run locally without starting that bridge. The [v2 simulation and model guide](https://github.com/i2ca/UnifoLM-WLA-Prometheus/wiki/Simulacao-e-Modelos) reported that the compiled v2 scene was pending publication at the time of review. The WLA v15 server uses private weights and lists a 24 GB NVIDIA GPU requirement. The default MuJoCo adapter uses the portable Ψ0 scene. Neither simulator requires the WLA server or its weights.
 
 ### What to check when extending the experiment
 

@@ -318,3 +318,211 @@ def test_diagnostic_panel_uses_only_bounded_read(monkeypatch):
     panel.return_value.request.assert_called_once_with("GET", "/estado.json")
     reply.read.assert_called_once_with(thermal.MAX_BYTES + 1)
     panel.return_value.close.assert_called_once()
+
+
+@pytest.mark.parametrize("writable", [False, True])
+def test_close_waits_for_explicit_stop_before_arm_stream(robot, writable):
+    with rb.Bridge("mock", writable=writable, panic_only=not writable) as bridge:
+        bridge.read(1)
+        assert not bridge.armed
+        bridge.request_stop()
+    # Immediate context exit must leave the independent monitor enough time
+    # to send the request and observe its positive, fresh acknowledgement.
+    assert bridge._ack.is_set() and robot.status["panico"]
+    assert robot.commands[6006] and not robot.commands[6000] and not robot.commands[6003]
+
+
+def test_preset_session_close_sends_nothing_without_a_request(robot):
+    with rb.Bridge("mock", panic_only=True) as bridge:
+        bridge.read(1)
+    assert not bridge._ack.is_set()
+    assert not any(robot.commands.values())
+
+
+@pytest.fixture
+def panel(monkeypatch):
+    """The Jetson panel only reports whether another controller is busy."""
+    from unittest.mock import Mock
+
+    connection = Mock()
+    monkeypatch.setattr(rb.http.client, "HTTPConnection", connection)
+    response = connection.return_value.getresponse.return_value
+    response.status = 200
+    response.read.return_value = b'{"rodando":false,"estado":"parada"}'
+    return connection
+
+
+@pytest.mark.parametrize("panic_only", [False, True])
+def test_read_only_and_stop_only_cannot_acquire_arms(robot, panel, panic_only):
+    with rb.Bridge("mock", panic_only=panic_only) as bridge:
+        bridge.read(1)
+        with pytest.raises(RuntimeError, match="Read-only"):
+            bridge.begin_pose()
+        assert not bridge.pose_active and not bridge.armed
+    panel.assert_not_called()
+    assert not any(robot.commands.values())
+
+
+@pytest.mark.parametrize("reply", [
+    b'{"rodando":true,"estado":"girando"}',
+    b'{"rodando":0,"estado":"parada"}',
+    b'{"rodando":false}',
+    b"not json",
+    b" " * 8193,
+    TimeoutError(),
+    500,
+])
+def test_pose_requires_fresh_unambiguous_idle_panel(robot, panel, reply):
+    response = panel.return_value.getresponse.return_value
+    if isinstance(reply, bytes):
+        response.read.return_value = reply
+    elif isinstance(reply, Exception):
+        response.read.side_effect = reply
+    else:
+        response.status = reply
+    with rb.Bridge("mock", poses=True) as bridge:
+        bridge.read(1)
+        with pytest.raises(RuntimeError):
+            bridge.begin_pose()
+        assert not bridge.pose_active and not bridge.armed
+    assert not any(robot.commands.values())
+    panel.return_value.request.assert_called_once_with("GET", "/cintura.json")
+    panel.return_value.close.assert_called_once()
+
+
+def test_stop_during_panel_read_prevents_acquisition(robot, panel):
+    with rb.Bridge("mock", poses=True) as bridge:
+        bridge.read(1)
+        panel.return_value.request.side_effect = lambda *_: bridge.request_stop()
+        with pytest.raises(RuntimeError, match="stop requested"):
+            bridge.begin_pose()
+        assert bridge.stop() and not bridge.pose_active
+    assert not robot.commands[6000] and not robot.commands[6003]
+
+
+def test_pose_uses_only_arm_sdk_and_keeps_wrist_passive(robot, panel):
+    with rb.Bridge("mock", poses=True) as bridge:
+        bridge.read(1)
+        initial = bridge.begin_pose()
+        assert bridge.pose_active and not bridge.armed and not bridge.writable
+        sleep(0.02)
+        targets = np.r_[initial.q[15:22], initial.q[29:36]] + 0.1
+        try:
+            bridge.send_pose(targets, gravity=np.full(14, -20.0))
+            with pytest.raises(RuntimeError, match="writable"):
+                bridge.send(np.zeros(7), np.zeros(7))
+        finally:
+            bridge.release_pose()
+        with pytest.raises(RuntimeError, match="Read-only"):
+            bridge.arm()
+        assert bridge.stop()
+    panel.return_value.request.assert_called_once_with("GET", "/cintura.json")
+    assert not robot.commands[6003]
+    (message,) = robot.commands[6000]
+    assert message["topic"] == "rt/arm_sdk"
+    mc = message["data"]["motor_cmd"]
+    assert mc[29]["q"] == 1.0 and all(m["mode"] == 0 for m in mc[:12] + mc[29:])
+    assert [m["q"] for m in mc[12:15]] == initial.q[12:15].tolist()
+    assert mc[20]["q"] == initial.q[20] and mc[20]["kp"] == mc[20]["kd"] == mc[20]["tau"] == 0
+    for i in set(range(15, 29)) - {20}:
+        j = (i - 15) % 7
+        assert mc[i]["mode"] == 1 and mc[i]["tau"] == -rb.limits.motor.gravity_nm[j]
+        assert mc[i]["kp"] == rb.ARM_KP[j] and mc[i]["kd"] == rb.ARM_KD[j]
+        delta = mc[i]["q"] - initial.q[i if i < 22 else i + 7]
+        assert 0 < delta <= rb.ARM_SPEED * rb.limits.motor.max_step_s + 1e-9
+
+
+def test_posture_and_pickup_are_exclusive_across_threads(robot, panel):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with rb.Bridge("mock", writable=True) as bridge, ThreadPoolExecutor(max_workers=1) as owner:
+        bridge.read(1)
+        state = owner.submit(bridge.begin_pose).result()
+        targets = np.r_[state.q[15:22], state.q[29:36]]
+        try:
+            with pytest.raises(RuntimeError, match="released"):
+                bridge.arm()
+            with pytest.raises(RuntimeError, match="owner"):
+                bridge.release_pose()
+            with pytest.raises(RuntimeError, match="thread"):
+                bridge.send_pose(targets, gravity=np.zeros(14))
+            owner.submit(bridge.send_pose, targets, gravity=np.zeros(14)).result()
+        finally:
+            owner.submit(bridge.release_pose).result()
+        assert bridge.pose_active and not bridge.armed
+        last = bridge._last
+        state = bridge.arm()
+        assert not bridge.pose_active and bridge.armed
+        assert bridge._last == last
+        bridge.send(state.q[29:36], state.q[36:])
+        with pytest.raises(RuntimeError):
+            bridge.begin_pose()
+        assert bridge.stop()
+    assert len(robot.commands[6000]) == 2
+    assert len(robot.commands[6003]) == 1
+
+
+@pytest.mark.parametrize(("fault", "reason"), [
+    ("released", "watchdog"),
+    ("left", "Left arm tracking"),
+    ("right", "Right arm tracking"),
+    ("passive", "Passive left wrist"),
+    ("base", "Base or waist"),
+    ("leg", "Base or waist"),
+    ("waist", "Base or waist"),
+    ("mode", "interlock"),
+    ("overheat", "interlock"),
+    ("invalid", "outside arm joint limits"),
+    ("torque", "finite"),
+])
+def test_posture_interlocks_latch_and_prevent_handoff(robot, panel, fault, reason):
+    with rb.Bridge("mock", writable=True) as bridge:
+        bridge.read(1)
+        bridge.begin_pose()
+        try:
+            if fault == "released":
+                bridge.release_pose()  # expiry between the owner's release and the pickup
+            elif fault == "mode":
+                robot.mode = "debug"
+            elif fault == "base":
+                robot.body["imu_state"]["rpy"][0] = 0.1
+            elif fault == "overheat":
+                robot.body["motor_state"][15]["temperature"] = 95
+            elif fault in ("invalid", "torque"):
+                target, tau = np.zeros(14), np.zeros(14)
+                if fault == "invalid":
+                    target[1] = -2.0
+                else:
+                    tau[10] = float("inf")
+                with pytest.raises(RuntimeError, match="rejected"):
+                    bridge.send_pose(target, gravity=tau)
+            else:
+                joint = {"left": 15, "right": 26, "waist": 12, "leg": 5, "passive": 20}[fault]
+                robot.body["motor_state"][joint]["q"] += 0.4
+            assert bridge._ack.wait(1) and bridge.telemetry().panic
+            assert reason in bridge._fault
+            with pytest.raises(RuntimeError):
+                bridge.send_pose(np.zeros(14), gravity=np.zeros(14))
+        finally:
+            bridge.release_pose()
+        with pytest.raises(RuntimeError):
+            bridge.arm()
+        with pytest.raises(RuntimeError):
+            bridge.begin_pose()
+    assert robot.commands[6006] and not robot.commands[6000] and not robot.commands[6003]
+
+
+def test_bilateral_profile_mirrors_shoulders_and_preserves_passive_target():
+    from robot_limits import session_limits
+
+    with session_limits({"motor": {"arm_speed_rad_s": 0.08, "max_step_s": 0.03}}):
+        targets = np.zeros(14)
+        targets[[1, 5, 8]] = [+2.0, 0.7, -2.0]
+        limited = rb.bounded_pose(targets, np.zeros(14), 0.1)
+        np.testing.assert_allclose(limited[[1, 5, 8]], [0.0024, 0, -0.0024])
+        assert targets[5] == 0.7
+        for joint, value in ((1, -2.0), (8, 2.0), (3, -1.1), (10, -1.1), (5, float("nan"))):
+            bad = targets.copy()
+            bad[joint] = value
+            with pytest.raises(RuntimeError):
+                rb.bounded_pose(bad, np.zeros(14), 0.01)

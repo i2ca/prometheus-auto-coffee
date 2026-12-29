@@ -4,54 +4,64 @@
 # Profile paths are relative to the caller. Other paths start at the repository root.
 
 real_robot: false      # --real_robot true selects Prometheus for the whole run. Default is MuJoCo.
-simulator: mujoco      # Registered full-scene simulator. Currently mujoco. Unavailable backends fail closed.
-execute: false         # Enable supervised controls where implemented. Preview by default.
-policy: astra          # astra plans motion batches from head RGB and feedback. local replays offline.
+simulator: isaacsim    # Select mujoco or isaacsim. Missing dependencies stop startup.
+execute: false         # Allow Init tasks to run the selected sequence under continuous supervision.
 list-primitives: false # Print the selected device's primitive vocabulary as JSON and exit offline.
 primitives: null       # Optional allowlist, e.g. [pose, shift, hand, hold]. Null uses device capabilities.
-examples: true         # Show numeric demonstrations to Astra in the full scene. Use --no-examples to omit them.
-max-decisions: 8       # Full scene decision budget per goal (2–32), including the final assessment.
 video: false           # Record the head camera as head.mp4 in this run's directory.
-open-browser: true     # Open the web console. --headless runs an enabled simulation in the terminal.
+open-browser: true     # Open the web console. --headless prints the local URL for manual access.
 port: 0                # Local console TCP port. Zero selects a free port.
 robot-host: null       # Physical Jetson IPv4 address. Default 192.168.123.164.
-calibration: null      # Camera JSON override for physical observation and planning only.
-bench: null            # Measured bench JSON override for physical observation and planning only.
-enable-poses: false    # Physical pose preparation and planning only. Mutually exclusive with execute.
+calibration: null      # Camera JSON override for read-only physical sessions without arm controls.
+bench: null            # Bench JSON override for read-only physical sessions without arm controls.
+enable-poses: false    # Enable arm positioning and preview only. Excludes execute.
 list-stages: false     # Print all nine tasks, selections and device capabilities, then exit.
 start-at: null         # First eligible task number (1–9) or name. No preceding motion is replayed.
-resume: null           # Previous task's checkpoint JSON. Physical references never drive motors.
-human-kettle: false    # Simulate external switch assistance when turn_on_kettle is disabled.
-serve-xy: null         # Mug pickup position in meters [X, Y]. Simulation default [0.315, -0.335].
+resume: null           # Previous task observation. Compare live measurements without restoring state.
 
+# Init tasks runs enabled tasks in order. Only the right hand manipulates objects.
+# Later tasks require bench sensors and bilateral I/O to keep the left side stationary.
 # Order is fixed by the state machine. A disabled task never supplies its result.
-# With a partial tasks section, omitted tasks are disabled. Without a tasks section all run.
+# With a partial tasks section, omitted tasks are disabled. Without a tasks section all are selected.
+# The Jetson adapter currently supports task 1 and holds there until Stop.
 tasks:
   pick_up_mug: true             # 1. Grasp the empty mug and finish with it raised.
   place_mug_under_filter: true  # 2. Place the held mug under the filter, release and withdraw.
-  turn_on_kettle: true          # 3. Switch on the seated kettle and verify heating started.
-  wait_for_boil: true           # 4. Wait for boiling and automatic shutoff.
+  turn_on_kettle: false          # 3. Switch on the seated kettle and verify heating started.
+  wait_for_boil: false           # 4. Wait for boiling and automatic shutoff.
   pick_up_kettle: true          # 5. Grasp the handle and lift the hot kettle upright.
   pour_water: true              # 6. Pour over the grounds and straighten to stop the flow.
   return_kettle: true           # 7. Reseat on the original base, release and let coffee drain.
   pick_up_coffee: true          # 8. Slide the filled mug clear of the stand and lift it.
   serve_coffee: true            # 9. Set down at the serving position, release and clear the hand.
 
-# Simulation fixture only. These settings are never passed to physical I/O.
+# Simulation fixture only. X forward, Y left from the robot's perspective.
+# Null uses the fixture default. These settings never go to physical I/O or to Astra.
 scene:
-  cup: null           # Initial mug [X, Y] in meters. Default [0.330, -0.190].
-  filter-xy: null     # Initial filter stand [X, Y] in meters. Default [0.340, -0.014].
-  kettle: null        # Original base [X, Y] in meters. Default [0.335, 0.150].
+  cup: null           # Initial mug [X, Y] in meters. Default [0.265, -0.055].
+  filter-xy: null     # Initial filter stand [X, Y] in meters. Default [0.365, 0.025].
+  kettle: null        # Original base [X, Y] in meters. Default [0.455, -0.160].
+  preboiled-kettle: true  # Start Init tasks with freshly boiled water and heater off. Skip tasks 3 and 4. Simulation only.
 
-# Additional options for the supervised RGB-D pickup controller.
-pickup:
+# Isaac Sim only. Paths are relative to the repository root. See docs/isaacsim.md.
+isaacsim:
+  isaac-python: .cache/isaac-env/bin/python  # Isolated Python 3.11 with the NVIDIA packages.
+  robot-usd: .cache/isaac-assets/assets/robots/g1-29dof-dex3-base-fix-usd/g1_29dof_with_dex3_base_fix.usd  # Fixed-base Unitree G1 with two Dex3 hands.
+  objects-dir: ../UnifoLM-WLA-Prometheus/lw_cafe/objetos_usd  # Coffee USD assets and textures.
+  physics-hz: 250        # PhysX steps per simulated second, a multiple of 50.
+  camera-fps: 15         # Requested RTX camera exposures per second (maximum 50).
+  front-camera: true     # Render an extra front view for the operator only.
+  startup-timeout-s: 300 # Time allowed for Kit startup, shader compilation and sensor warmup.
+
+# Supervision of task 1 within the same workflow on every device.
+supervision:
   guide: false        # Ask Astra to authorize closure during the open-hand approach.
-  review: false       # After the stop, send the four pickup views and telemetry to Astra.
+  review: false       # Ask Astra to review the lift. Required automatically without a mug support sensor.
   level-table: false  # Check aligned depth and IMU against an independent height in mm.
 
 # Optional tools require explicit subcommands. They never select the coffee sequence.
 locate:
-  image: null         # Input photo for pixel coordinates. Omit to use simulated head vision.
+  image: null         # Input photo for pixel coordinates. Required by the offline photo tool.
   only: null          # mug, grounds, switch, lid, jar or handle_top (photo only).
 watch:
   stage: 0            # Archived demo clip 0 (full) or 1–5. Independent of the task numbers above.
@@ -66,59 +76,57 @@ configure:
 dex3:
   guided: false       # Collect unloaded/contact pairs with a supervised fixture.
 
-# Existing limits for supervised pickup, preset poses and physical observations.
-# Units are part of each key. Both pickup adapters use the same checks.
+# Shared limits for arm positioning, supervised pickup and task observations.
+# Units are part of each key. All adapters use the same checks.
 # In a separate --config file, specify only the fields you want to override.
 limits:
-  posture:  # Measured pose checks before arming or moving to a preset.
+  posture:  # Measured pose checks before pickup or a two-arm movement.
     base_tilt_rad: 0.075                       # Maximum absolute IMU roll or pitch (rad).
     waist_rad: 0.055                           # Maximum absolute waist joint angle (rad).
     upper_body_speed_rad_s: 0.15               # Stationary upper-body speed threshold (rad/s).
     initial_right_rad: [0.15, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14]  # Initial pose errors (rad), shoulder pitch/roll/yaw, elbow, wrist roll/pitch/yaw.
     initial_left_rad: 0.14                     # Maximum support-arm error (rad), excluding passive joint 20.
     initial_finger_speed_rad_s: 0.18           # Maximum right Dex3 speed in the initial pose (rad/s).
-    rest_rad: 0.14                             # Maximum error for right-arm rest recognition (rad).
+    rest_rad: 0.14                             # Maximum arm error at rest, excluding passive joint 20 (rad).
     shadow_rest_rad: 0.30                      # Shadow rest threshold for shoulder pitch/roll and elbow (rad).
     shadow_finger_speed_rad_s: 0.15            # Maximum right Dex3 speed at rest in Shadow (rad/s).
     recording_rad: 0.14                        # Maximum arm error for the legacy recording pose (rad).
     hand_margin_rad: 0.10                      # Allowed initial deviation from right Dex3 joint bounds (rad).
     finger_opening_rad: 0.25                   # Maximum absolute angle for open right Dex3 joints 2–6 (rad).
-    preset_http_timeout_s: 2.0                 # Jetson pose request and status HTTP timeout (s).
-    preset_timeout_s: 120.0                    # Time to await the Jetson preset completion report (s).
+    preset_http_timeout_s: 2.0                 # Timeout for the arm socket and Jetson busy check (s).
+    preset_timeout_s: 120.0                    # Maximum time for a supervised arm movement (s).
 
-  capture:  # Maximum changes after image capture or between physical reference poses.
+  capture:  # Maximum changes after image capture or between reference poses.
     waist_drift_rad: 0.008                     # Maximum change in each waist angle (rad).
     imu_drift_rad: 0.01                        # Maximum change in IMU roll, pitch or yaw (rad).
     upper_body_drift_rad: 0.04                 # Maximum change in arm or hand joint angles (rad).
     leg_drift_rad: 0.025                       # Maximum change in leg joint angles (rad).
 
-  workspace:  # Right-handed pickup, relative to the pelvis.
-    mug_x_m: [0.265, 0.390]                    # Allowed mug rim center X interval, forward (m).
-    mug_y_m: [-0.255, -0.115]                  # Allowed mug rim center Y interval, left positive (m).
+  workspace:  # Table geometry and arm clearance relative to the pelvis.
     table_z_m: [-0.100, 0.020]                 # Table height range outside the measured Prometheus profile (m).
     shadow_max_table_z_m: 0.060                # Upper table height for Shadow planning (m).
     level_table_z_m: [-0.100, 0.060]           # Local table height at the mug after tilt correction (m).
     min_table_normal_z: 0.99                   # Minimum vertical component of the unit table normal.
-    planned_clearance_m: 0.012                 # Minimum modeled hand, wrist and elbow clearance over the table (m).
-    measured_clearance_m: 0.007                # Minimum table clearance from the measured joints during motion (m).
+    planned_clearance_m: 0.012                 # Minimum planned clearance from table and observed obstacles (m).
+    measured_clearance_m: 0.007                # Minimum clearance from measured joints during movement and pose holds (m).
 
-  motion:  # Shared pickup trajectory checks and execution.
+  motion:  # Shared trajectory checks for arm positioning and pickup.
     pose_seconds: [0.90, 1.08]                 # Allowed durations requested by Astra for each approach pose (s).
     duration_s: 45.0                           # Maximum total planned pickup duration (s).
     arm_speed_rad_s: 0.19                      # Arm joint speed cap for trajectory timing (rad/s).
     hand_speed_rad_s: 0.75                     # Dex3 joint speed cap for trajectory timing (rad/s).
     min_shadow_transition_s: 1.0               # Minimum duration of a rest transition in Shadow (s).
-    min_hold_s: 1.0                            # Minimum duration of a steady hold (s).
+    min_hold_s: 1.0                            # Minimum planned hold (s). The servo keeps the final targets afterward.
     reach_interval_fraction: 0.8               # Minimum fraction of the slowest interval during approach.
-    ik_position_error_m: 0.001                 # Maximum wrist position error after inverse kinematics (m).
+    ik_position_error_m: 0.001                 # Maximum wrist IK error or palm alignment error at the pelvis (m).
     ik_rotation_error: 0.01                    # Maximum Frobenius norm of wrist rotation matrix error.
     segment_timeout_margin_s: 2.0              # Extra time allowed for each segment to settle (s).
     max_step_s: 0.025                          # Maximum trajectory advance per servo cycle (s).
-    left_arm_drift_rad: 0.04                   # Maximum left arm joint drift during pickup (rad).
-    waist_drift_rad: 0.035                     # Maximum waist joint drift during pickup (rad).
-    imu_drift_rad: 0.04                        # Maximum IMU roll, pitch or yaw drift during pickup (rad).
-    leg_drift_rad: 0.08                        # Maximum leg joint drift during pickup (rad).
-    arm_settle_rad: 0.035                      # Right arm endpoint error must be below this value (rad).
+    left_arm_drift_rad: 0.04                   # Allowed left arm drift during pickup or joint 20 drift during positioning (rad).
+    waist_drift_rad: 0.035                     # Maximum waist joint drift during control (rad).
+    imu_drift_rad: 0.04                        # Maximum IMU roll, pitch or yaw drift during control (rad).
+    leg_drift_rad: 0.08                        # Maximum leg joint drift during control (rad).
+    arm_settle_rad: 0.035                      # Arm endpoint error tolerance for each driven joint (rad).
 
   contact:  # Right Dex3 baseline and opposing finger contact.
     baseline_window_s: 0.55                    # Final part of the first approach used for the unloaded baseline (s).
@@ -127,14 +135,15 @@ limits:
     sustained_samples: 4                       # Minimum number of distinct opposing contact samples before lift.
     sustained_s: 0.25                          # Minimum continuous opposing contact duration before lift (s).
     channel_min_pa: 50000.0                   # Dex3 baseline and current taxel readings must both exceed this pressure (Pa).
-    validated_kpa: 1.922                      # Physical lift threshold (kPa). Must match both approved local calibration files.
+    validated_kpa: 1.922                      # Lift threshold (kPa). Must match the adapter calibration.
 
-  motor:  # Final target limits applied by the physical and simulated pickup adapters.
+  motor:  # Target limits for all adapters. Left shoulder roll mirrors the right arm range.
     arm_min_rad: [-3.0892, -2.2515, -2.618, -1.0472, -1.97222, -1.61443, -1.61443]  # Right arm minima (rad), shoulder pitch/roll/yaw, elbow, wrist roll/pitch/yaw.
     arm_max_rad: [2.6704, 1.5882, 2.618, 2.0944, 1.97222, 1.61443, 1.61443]          # Right arm maxima (rad), same order.
     hand_min_rad: [0, -0.92, -1.74, 0, 0, 0, 0]         # Dex3 minima before closure scaling (rad), thumb, middle, index.
     hand_max_rad: [0, 0.724312, 0, 1.57, 1.74, 1.57, 1.74]  # Dex3 maxima (rad), open thumb at index 1 is unscaled.
-    hand_closure_fraction: 0.85               # Fraction of the closing range available to the fingers.
+    hand_closure_fraction: 0.85               # Fraction of the closing range for mug pickup and ordinary motion.
+    handle_closure_fraction: 1.0              # Fraction for the narrower handle in instrumented tasks 5–7 only.
     arm_speed_rad_s: 0.25                     # Maximum target change per arm joint (rad/s).
     hand_speed_rad_s: 1.0                     # Maximum target change per Dex3 joint (rad/s).
     max_step_s: 0.05                          # Maximum elapsed time credited to a target update (s).
@@ -142,9 +151,9 @@ limits:
     gravity_nm: [10, 10, 10, 10, 3, 3, 3]     # Absolute gravity compensation caps per arm (N·m). Joint 20 stays passive.
 
   station:  # Operator authorization and camera rechecks.
-    plan_ttl_s: 30.0                  # Lifetime of a plan or preset confirmation (s).
-    preset_dispatch_s: 2.0           # Time left to dispatch a confirmed pose request (s).
-    heartbeat_lease_s: 0.5           # Maximum wait for the first and each subsequent heartbeat (s).
+    plan_ttl_s: 30.0                  # Lifetime of a plan or arm movement request (s).
+    preset_dispatch_s: 2.0           # Deadline to start a requested arm movement (s).
+    heartbeat_lease_s: 0.5           # Maximum gap between browser heartbeats during motion or a hold (s).
     new_image_timeout_s: 0.6         # Time to receive another image when Astra requests one (s).
     new_depth_timeout_s: 0.40        # Time to receive a changed depth image during rechecks (s).
     rgb_depth_delta_mm: 15.0         # Allowed XY difference between RGB and depth in one capture (mm).
@@ -154,7 +163,7 @@ limits:
     height_drift_mm: 4.0             # Maximum local table height change at the mug (mm).
     depth_drift_mm: 4.0              # Maximum change of depth center between captures (mm).
     rim_drift_mm: 4.0                # Maximum change of RGB rim center between captures (mm).
-    observation_timeout_s: 0.65      # Deadline for the pair of readings in a physical reference (s).
+    observation_timeout_s: 0.65      # Deadline for the pair of readings in a reference (s).
     observation_gap_s: 0.10          # Minimum separation of those two readings (s).
 
   console:  # Browser checks for the supervised station.
@@ -170,9 +179,9 @@ limits:
     panic_age_s: 0.20                         # Stop channel freshness by receipt and source timestamp on port 6007 (s).
     clock_lead_s: 0.10                        # Allowed Jetson clock lead for camera, stop and temperature data (s).
 
-  bridge:  # Physical command monitoring and stop confirmation.
-    command_silence_s: 0.1                    # Maximum time between commands after arming (s).
-    right_arm_tracking_rad: 0.15              # Maximum deviation of any right arm joint from its sent target (rad).
+  bridge:  # Command monitoring and stop confirmation.
+    command_silence_s: 0.1                    # Maximum command gap during movements and active holds (s).
+    right_arm_tracking_rad: 0.15              # Right arm tracking limit for pickup. Applies to both arms during positioning (rad).
     stop_ack_s: 0.45                          # Time to wait for a fresh latched stop acknowledgment (s).
 
   thermal:  # Application thresholds for the two G1 motor thermometers.
@@ -204,7 +213,7 @@ limits:
     shadow_min_height_m: 0.083     # Minimum mug height for Shadow and depth fitting (m).
     max_height_m: 0.095            # Maximum mug height for bench and depth checks (m).
     min_diameter_m: 0.078          # Minimum mug diameter for the general execution profile (m).
-    shadow_min_diameter_m: 0.070   # Minimum diameter for Shadow, depth fitting and pickup primitives (m).
+    shadow_min_diameter_m: 0.070   # Minimum diameter for Shadow,                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              depth fitting and pickup primitives (m).
     max_diameter_m: 0.082          # Maximum diameter for bench, depth and primitive checks (m).
 
   depth:

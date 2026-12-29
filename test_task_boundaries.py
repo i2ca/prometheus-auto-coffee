@@ -6,12 +6,12 @@ from threading import Event
 
 import pytest
 
+from archive.full_scene import SimTasks
 from cli_config import DEFAULTS
 from coffee_examples import examples
 from coffee_motion import CoffeeMotion
 from motion_control import execute
 from task_machine import TASKS
-from task_sim import SimTasks
 
 CHECKPOINTS = Path(__file__).parent / "demo" / "workflow" / "checkpoints"
 

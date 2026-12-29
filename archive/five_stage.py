@@ -1,6 +1,5 @@
 """Execute one isolated simulation episode, recording decisions and physical states."""
 
-import argparse
 import json
 from contextlib import nullcontext
 from pathlib import Path
@@ -11,7 +10,7 @@ import skills
 from engine import TABLE, Sim, build, mj
 from monitor import Bench, tilt
 from policy import MODEL, Policy, dump
-from stages import ACTIONS, ALL_STAGES, add_options, needs_human, selected, show, validate
+from stages import ACTIONS, ALL_STAGES, needs_human, validate
 
 
 def reading(stage, b):
@@ -204,37 +203,3 @@ class Episode:
                 ),
             )
         return self.reports
-
-
-def main():
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("out", type=Path, nargs="?")
-    ap.add_argument("--mode", choices=["local", "gpt", "head"], default="local")
-    add_options(ap)
-    ap.add_argument("--video", action="store_true")
-    ap.add_argument("--window", action="store_true")
-    ap.add_argument("--cup", nargs=2, type=float)
-    ap.add_argument("--filter-xy", nargs=2, type=float)
-    ap.add_argument("--kettle", nargs=2, type=float)
-    args = ap.parse_args()
-    stages = selected(ap, args)
-    show(stages, args.wait_for_human)
-    if args.list_stages:
-        return
-    if args.out is None:
-        ap.error("Provide an output directory.")
-    print(f"Saving the episode to {args.out}", flush=True)
-    config = {k: v for k, v in vars(args).items() if k in ("cup", "kettle", "filter_xy") and v}
-    try:
-        episode = Episode(args.out, args.mode, config)
-        episode.run(window=args.window, stages=stages, wait_for_human=args.wait_for_human)
-    except FileNotFoundError as exc:
-        ap.error(str(exc))
-    if args.video:
-        from record import record
-
-        record(args.out)
-
-
-if __name__ == "__main__":
-    main()

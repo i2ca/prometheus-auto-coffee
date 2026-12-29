@@ -19,13 +19,16 @@ def parse(*argv):
 def test_stage_list_runs_without_model_or_episode(tmp_path):
     cli = Path(__file__).with_name("prometheus").resolve()
     result = subprocess.run(
-        [cli, "--list-stages", "--stages", "1,2,4,5"],
+        [cli, "--list-stages", "--no-turn-on-kettle"],
         cwd=tmp_path,
         capture_output=True,
         text=True,
         check=True,
     )
-    assert "Human (simulated)" in result.stdout and "Pour into the dripper" in result.stdout
+    rows = result.stdout.splitlines()
+    assert "turn_on_kettle" in rows[3] and "skipped" in rows[3]
+    assert "read only" in rows[4] and "wait_for_boil" in rows[4]
+    assert "pour_water" in rows[6] and "Human (simulated)" not in result.stdout
     assert "Saving the episode" not in result.stdout
 
 

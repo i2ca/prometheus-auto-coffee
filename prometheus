@@ -11,35 +11,39 @@ Usage: ./prometheus [--config FILE] [command] [options]
   --config FILE             Select a profile instead of the repository config.yaml
   --show-config             Print resolved settings without opening devices
   --list-stages             Preview the nine tasks and device capabilities offline
-  --simulator NAME          Select a registered full-scene simulator (currently mujoco)
+  --simulator NAME          Select a registered I/O simulator (mujoco or isaacsim)
   --list-primitives         Print the device motion vocabulary as JSON, offline
   --primitives NAME,NAME    Restrict the vocabulary, e.g. pose,hand,shift,hold
-  --no-examples             Ask Astra for full-scene plans without demonstrations
-  --max-decisions N         Bound full-scene planning rounds per goal (default 8)
+  --guide / --review        Ask Astra to check approach / review evidence during the hold
+  --level-table             Require depth, IMU and an independent table measurement
+  --enable-poses            Enable rest ↔ initial arm moves and holds without a lift
   --real_robot true         Use physical I/O throughout (default false, MuJoCo)
   --only-task ID            Select a single numbered or named task
   --start-at ID             Start at the first enabled task at or after ID
-  --resume FILE             Check the last completed task and restore/compare state
-  --execute                 Enable supervised pickup or run enabled simulator tasks
-  --headless                Suppress browser launch. Physical controls still need the console
-  --policy local|astra      Use offline checks or Astra visual decisions in simulation
+  --resume FILE             Compare a previous observation with fresh measurements
+  --execute                 Allow Init tasks to run the selected sequence
+  --headless                Print the operator URL without launching a browser
   --video / --no-video      Override head camera recording
-  --no-turn-on-kettle       Skip the switch. Add --human-kettle for simulated assistance
+  --no-turn-on-kettle       Skip the switch and verify the external result at task 4
+  --preboiled-kettle        Simulation only. Supply freshly boiled water at Init tasks
   --help                    Use coffee --help for per-task and global flags
 
-  local | gpt | head        Coffee simulation shortcuts. Explicit hardware stays physical
-  pickup                    Standalone supervised RGB-D mug trial, ending with a raised hold
-  pickup-check              Read-only pickup console on the selected device
-  locate                    Locate landmarks in a photo or on the selected device
+  locate --image FILE       Ask Astra to locate landmarks in a saved photo
   configure                 Prepare private files under config/local/
   dex3 --real_robot true    Observe right-hand pressure without motor commands
   watch [--stage 0-5]       Play archived five-stage clips
   verify [folder]           Verify an archived five-stage recording
   test                      Run the offline tests
 
+Both simulators start at rest. Keep the console open during arm movement and hold.
+With --execute, select Move to initial pose, then Init tasks once.
+The instrumented bench supports all nine tasks. The Jetson bridge supports the lift only.
+Keep supervising the final hold until Stop or Escape.
+
 Examples:
-  ./prometheus --config config/coffee-local.yaml
-  ./prometheus --only-task 1 --execute --headless --policy local
+  ./prometheus --config config/coffee-assisted.yaml --list-stages
+  ./prometheus --only-task 1 --enable-poses
+  ./prometheus --only-task 1 --execute --video
   ./prometheus --real_robot true --start-at 2 --list-stages
 HELP
 }
@@ -49,7 +53,7 @@ esac
 python="$root/.venv/bin/python"
 if [ ! -x "$python" ]; then
     case "${1:-}" in
-      --list-primitives|--list-stages|stages) python=python3 ;;
+      --list-primitives|--list-stages) python=python3 ;;
       *) echo 'Missing .venv. Follow the installation steps in README.md.' >&2; exit 1 ;;
     esac
 fi
