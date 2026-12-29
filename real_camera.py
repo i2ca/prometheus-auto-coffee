@@ -24,6 +24,17 @@ class Frame:
     received: float  # local monotonic time
     config: dict = field(default_factory=dict)
     key: str = "head_stereo_left"
+    intrinsics: dict | None = None
+    depth_png: str | None = field(default=None, repr=False)
+
+    @property
+    def sensor(self):
+        # The publisher uses the same head_stereo_left key for two cameras.
+        if self.config.get("cabeca_realsense_como_zed") is True:
+            return "D435i"
+        if self.config.get("zed") is True:
+            return "ZED"
+        return "Unknown"
 
     def age(self):
         # A clock correction must not make an old, disconnected stream appear live.
@@ -37,7 +48,10 @@ def decode_frame(packet, key="head_stereo_left"):
         message = json.loads(packet)
         timestamp = message["timestamps"][key]
         encoded = message["images"][key]
-        config = message.get("servidor", {}).get("config", {})
+        server = message.get("servidor", {})
+        config = server.get("config", {})
+        optics = server.get("intrinsecos")
+        intrinsics = optics.get("CabecaRealSenseComoZed") if isinstance(optics, dict) else None
         if not isinstance(config, dict) or not isinstance(encoded, str):
             raise CameraError("Invalid WLA camera metadata or image")
         if type(timestamp) not in (int, float) or not math.isfinite(timestamp) or timestamp <= 0:
@@ -63,7 +77,10 @@ def decode_frame(packet, key="head_stereo_left"):
     ) as exc:
         raise CameraError(f"Invalid WLA camera packet for {key}") from exc
     rgb.flags.writeable = False
-    return Frame(rgb, timestamp, received, config, key)
+    depth = message["images"].get("head_d435_depth")
+    if not isinstance(depth, str) or message["timestamps"].get("head_d435_depth") != timestamp:
+        depth = None
+    return Frame(rgb, timestamp, received, config, key, intrinsics, depth)
 
 
 class RealCamera:
@@ -178,6 +195,7 @@ class RealCamera:
             return {
                 "ok": error is None,
                 "key": self.key,
+                "sensor": self._frame.sensor if self._frame and not error else None,
                 "timestamp": self._frame.timestamp if self._frame else None,
                 "age_ms": round(1000 * self._frame.age()) if self._frame else None,
                 "error": error,

@@ -104,6 +104,7 @@ def panel(renderer, d, stage, flow, points):
 class Policy:
     def __init__(self, out, mode, stages=ALL_STAGES):
         self.out, self.mode = Path(out), mode
+        self.cancelled = None
         self.cli = resolve_codex() if mode in ("gpt", "head") else None
         if self.cli:
             print(f"Using Codex CLI at {self.cli}", flush=True)
@@ -151,7 +152,8 @@ class Policy:
         prompt = task_prompt(self.commands, self.letters, stage, self.history)
         stem.with_suffix(".txt").write_text(prompt)
         if self.mode == "gpt":
-            decision = codex(self.cli, image, prompt, self.schema)
+            options = {"cancelled": self.cancelled} if self.cancelled is not None else {}
+            decision = codex(self.cli, image, prompt, self.schema, **options)
         else:
             expected_kind = ACTIONS[expected][1]
             label = next((key for key, k in self.labels.items() if k == expected_kind), "hand")

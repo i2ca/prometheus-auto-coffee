@@ -2,8 +2,11 @@
 
 import json
 import os
+import platform
 import re
 import shutil
+import signal
+import time
 import subprocess
 from pathlib import Path
 
@@ -11,53 +14,78 @@ MODEL = "gpt-6.3-astra"
 
 
 def resolve_codex() -> str:
-    """Prefer the standalone CLI, then check VS Code's bundled Linux x64 CLI."""
+    """Prefer the standalone CLI, then check VS Code's native Linux bundle."""
     cli = shutil.which("codex")
     if cli:
         return os.path.abspath(cli)
 
     # A normal terminal does not inherit VS Code's extension-specific PATH.
-    extensions = Path.home() / ".vscode" / "extensions"
-    installed = {}
-    for folder in extensions.glob("openai.chatgpt-*-linux-x64"):
-        match = re.fullmatch(r"openai\.chatgpt-(\d+(?:\.\d+)*)-linux-x64", folder.name)
-        binary = folder / "bin" / "linux-x86_64" / "codex"
-        if match and binary.is_file() and os.access(binary, os.X_OK):
-            installed[tuple(map(int, match[1].split(".")))] = binary
-    if installed:
-        return str(installed[max(installed)])
+    machine = platform.machine()
+    arch = {"x86_64": "x64", "aarch64": "arm64"}.get(machine)
+    if platform.system() == "Linux" and arch:
+        extensions = Path.home() / ".vscode" / "extensions"
+        installed = {}
+        for folder in extensions.glob(f"openai.chatgpt-*-linux-{arch}"):
+            match = re.fullmatch(rf"openai\.chatgpt-(\d+(?:\.\d+)*)-linux-{arch}", folder.name)
+            binary = folder / "bin" / f"linux-{machine}" / "codex"
+            if match and binary.is_file() and os.access(binary, os.X_OK):
+                installed[tuple(map(int, match[1].split(".")))] = binary
+        if installed:
+            return str(installed[max(installed)])
     raise FileNotFoundError(
         "Codex CLI was not found on PATH or in the OpenAI VS Code extension. "
         "Install Codex CLI and run 'codex login', or use './prometheus local' offline."
     )
 
 
-def codex(cli, image, prompt, schema):
-    result = subprocess.run(
-        [
-            cli,
-            "exec",
-            "--no-subagents",
-            "--ephemeral",
-            "--skip-git-repo-check",
-            "--sandbox",
-            "read-only",
-            "-m",
-            MODEL,
-            "-c",
-            'model_reasoning_effort="medium"',
-            "--output-schema",
-            str(schema.resolve()),
-            "--image",
-            str(image.resolve()),
-            "--",
-            prompt,
-        ],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=150,
-    )
+def _interruptible(args, cancelled):
+    """Run only the simulator model request in its own process group."""
+    with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True, start_new_session=True) as proc:
+        deadline = time.monotonic() + 150
+        try:
+            while not cancelled.is_set():
+                try:
+                    out, err = proc.communicate(timeout=0.2)
+                    return subprocess.CompletedProcess(args, proc.returncode, out, err)
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() >= deadline:
+                        raise
+            raise RuntimeError("Simulation cancelled")
+        finally:
+            if proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+
+def codex(cli, image, prompt, schema, *, cancelled=None):
+    args = [
+        cli,
+        "exec",
+        "--no-subagents",
+        "--ephemeral",
+        "--skip-git-repo-check",
+        "--sandbox",
+        "read-only",
+        "-m",
+        MODEL,
+        "-c",
+        'model_reasoning_effort="medium"',
+        "--output-schema",
+        str(schema.resolve()),
+        "--image",
+        str(image.resolve()),
+        "--",
+        prompt,
+    ]
+    if cancelled is None:
+        result = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=150)
+    else:
+        if cancelled.is_set():
+            raise RuntimeError("Simulation cancelled")
+        result = _interruptible(args, cancelled)
     if result.returncode:
         raise RuntimeError(f"Codex failed ({result.returncode})\n{result.stderr[-700:]}")
     model = re.search(r"^model: (\S+)", result.stderr, re.MULTILINE)

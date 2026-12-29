@@ -9,6 +9,7 @@ import pytest
 import zmq
 
 import real_bridge as rb
+import real_thermal as thermal
 
 
 class Robot:
@@ -67,6 +68,8 @@ def robot(monkeypatch):
     prefix = f"inproc://{uuid4()}"
     monkeypatch.setattr(rb, "_endpoint", lambda host, port: f"{prefix}-{port}")
     robot = Robot()
+    robot.thermal = rb.Temperatures(np.full((17, 2), 35.0), monotonic() + 60)
+    monkeypatch.setattr(rb, "read_temperatures", lambda host: robot.thermal)
     worker = Thread(target=robot.run, daemon=True)
     worker.start()
     try:
@@ -116,7 +119,9 @@ def test_right_arm_packet_and_stop(robot):
     mc = body["data"]["motor_cmd"]
     assert len(mc) == 35 and mc[29]["q"] == 1
     assert all(m["mode"] == 0 for m in mc[:12] + mc[29:])
-    assert [m["q"] for m in mc[12:22]] == initial.q[12:22].tolist()
+    assert [m["q"] for m in mc[12:15]] == initial.q[12:15].tolist()
+    assert [m["q"] for m in mc[15:22]] == initial.q[15:22].tolist()
+    assert all(mc[i]["mode"] == 1 and mc[i]["kp"] > 0 for i in (15, 16, 17, 18, 19, 21))
     assert mc[20]["kp"] == mc[20]["kd"] == mc[20]["tau"] == 0
     assert mc[22]["tau"] == 10 and mc[26]["tau"] == 3
     delta = np.array([m["q"] for m in mc[22:29]]) - initial.q[29:36]
@@ -232,3 +237,84 @@ def test_pressure_deltas_only_on_real_channels():
         rb.contact_kpa(ref, None)
     with pytest.raises(RuntimeError, match="pressure channels"):
         rb.contact_kpa(ref, np.full((9, 12), 30000))
+
+
+@pytest.mark.parametrize("pair, blocked", [
+    ([58, 89], ""),
+    ([60, 68], ""),
+    ([65, 82], ""),
+    ([74, 89], ""),
+    ([75, 82], "casing"),
+    ([51, 90], "winding"),
+    ([76, 85], "casing"),
+])
+def test_motor_channel_limits(robot, pair, blocked):
+    robot.thermal.pairs[10] = pair
+    robot.body["motor_state"][22]["temperature"] = sum(pair) / 2
+    with rb.Bridge("mock", writable=True) as bridge:
+        state = bridge.read(1)
+        assert state.ready == (not blocked)
+        if blocked:
+            assert blocked in state.thermal_block and "22" in state.thermal_block
+            with pytest.raises(RuntimeError):
+                bridge.arm()
+    assert not any(robot.commands.values())
+
+
+def test_missing_temperatures_keep_observation_only(robot):
+    robot.thermal = None
+    with rb.Bridge("mock", writable=True) as bridge:
+        state = bridge.read(1)
+        assert not state.ready and state.temperature == 35
+        with pytest.raises(RuntimeError):
+            bridge.arm()
+    assert not any(robot.commands.values())
+
+
+def test_stale_thermal_sample_trips_armed_watchdog(robot):
+    with rb.Bridge("mock", writable=True) as bridge:
+        bridge.read(1)
+        bridge.arm()
+        with bridge._lock:
+            bridge._thermal = rb.Temperatures(robot.thermal.pairs, monotonic() - 1)
+        with pytest.raises(RuntimeError, match="Stale motor temperatures"):
+            bridge.read()
+        assert bridge.stop()
+    assert not robot.commands[6000] and not robot.commands[6003]
+
+
+def test_panel_temperature_validation():
+    data = dict(agora=time(), fontes=dict(low=0.01), corpo=dict(juntas=[
+        dict(i=i, temp=[37, 42], erro=0) for i in range(29)
+    ]))
+    result = thermal.parse_temperatures(data)
+    assert result.pairs.shape == (17, 2)
+    assert result.block(np.full(17, 39.5), monotonic()) == ""
+    assert result.block(np.full(17, 54), monotonic())
+    for pair in ([], [35], [None, 40], [40, False], [30, float("nan")], [41, 0]):
+        data["corpo"]["juntas"][27]["temp"] = pair
+        with pytest.raises(ValueError):
+            thermal.parse_temperatures(data)
+    data["corpo"]["juntas"][27]["temp"] = [37, 42]
+    for age in (None, -1, 1, float("nan")):
+        data["fontes"]["low"] = age
+        with pytest.raises(ValueError):
+            thermal.parse_temperatures(data)
+
+
+def test_diagnostic_panel_uses_only_bounded_read(monkeypatch):
+    import json
+    from unittest.mock import Mock
+
+    panel = Mock()
+    monkeypatch.setattr(thermal.http.client, "HTTPConnection", panel)
+    reply = panel.return_value.getresponse.return_value
+    reply.status = 200
+    reply.read.return_value = json.dumps(dict(agora=time(), fontes=dict(low=0), corpo=dict(
+        juntas=[dict(i=i, temp=[39, 54], erro=0) for i in range(29)]))).encode()
+    sample = thermal.read_temperatures("127.0.0.1")
+    assert sample.pairs[0].tolist() == [39, 54]
+    panel.assert_called_once_with("127.0.0.1", 8095, timeout=0.5)
+    panel.return_value.request.assert_called_once_with("GET", "/estado.json")
+    reply.read.assert_called_once_with(thermal.MAX_BYTES + 1)
+    panel.return_value.close.assert_called_once()

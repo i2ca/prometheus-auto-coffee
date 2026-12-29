@@ -102,29 +102,29 @@ def pour(sim, xy, tilt=65.0, hold=4.0, return_upright=True):
     return arc
 
 
-def reach_cup(sim, xy, *, table_z=TABLE, wrist_height=0.047):
-    """Approach an 80 mm cylinder from its right side with an upright hand."""
+def reach_cup(sim, xy, *, table_z=TABLE, wrist_height=0.047, diameter=0.080, basis=IDENTITY):
+    """Approach the right wall of an upright mug with an upright hand."""
     # Adjust for the wrist frame and mug mesh in the Ψ0 scene.
     _, x, y = MUG_OFFSET
-    p = A([*xy, table_z + wrist_height]) + [x + 0.010, -y, 0]
-    sim.move("right", p + [0, -0.058, 0.10], IDENTITY, OPEN, 0.9, "Open the right hand")
+    p = A([*xy, table_z]) + basis @ [x + 0.010, -y + (0.080 - diameter) / 2, wrist_height]
+    sim.move("right", p + basis @ [0, -0.058, 0.10], basis, OPEN, 0.9, "Open the right hand")
     sim.move(
-        "right", p + [0, -0.048, 0.026], IDENTITY, sec=0.9, action="Lower the hand beside the mug"
+        "right", p + basis @ [0, -0.048, 0.026], basis, sec=0.9, action="Lower the hand beside the mug"
     )
-    sim.move("right", p, IDENTITY, sec=0.9, action="Position the fingers around the mug")
+    sim.move("right", p, basis, sec=0.9, action="Position the fingers around the mug")
     return p
 
 
-def lift_cup(sim, height=0.082):
+def lift_cup(sim, height=0.082, *, basis=IDENTITY):
     """Close the Dex3 and hold the target height through contact forces."""
     p = sim.pose("right")[0]
     sim.move("right", hand=0.77 * CLOSE, sec=0.9, action="Close all three fingers")
-    sim.move("right", p + [0, 0, height], IDENTITY, sec=0.9, action="Lift the mug")
+    sim.move("right", p + basis[:, 2] * height, basis, sec=0.9, action="Lift the mug")
     sim.wait(0.6, "Hold the mug steady")
 
 
-def pick_cup(sim, xy, height=0.082, *, table_z=TABLE, wrist_height=0.047):
-    reach_cup(sim, xy, table_z=table_z, wrist_height=wrist_height)
+def pick_cup(sim, xy, height=0.082, *, table_z=TABLE, wrist_height=0.047, diameter=0.080):
+    reach_cup(sim, xy, table_z=table_z, wrist_height=wrist_height, diameter=diameter)
     lift_cup(sim, height)
 
 

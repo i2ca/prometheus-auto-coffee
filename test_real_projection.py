@@ -1,4 +1,4 @@
-"""Synthetic ZED geometry tests. No camera, model calls or robot connection."""
+"""Synthetic WLA geometry tests. No camera, model calls or robot connection."""
 
 import json
 from types import SimpleNamespace
@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from real_projection import load_camera
+from real_projection import d435i_template, load_camera, load_d435i, read_d435i, read_zed
 
 
 @pytest.fixture
@@ -107,11 +107,15 @@ def test_no_fallback_to_sim_camera(inputs):
         {"t_camera_tronco": [20, 10, 400]},
         {"cx": float("nan")},
         {"focal_px": 0},
+        {"focal_px": float("inf")},
+        {"sensor": "D435i"},
     ],
 )
 def test_refuse_bad_calibration(inputs, changes):
     path, q, frame = inputs
     path.write_text(json.dumps(json.loads(path.read_text()) | changes))
+    with pytest.raises(ValueError, match="calibration"):
+        read_zed(path)
     with pytest.raises(ValueError, match="calibration"):
         load_camera(path, q, frame)
 
@@ -123,3 +127,109 @@ def test_refuse_padding_and_behind_camera(inputs):
             cam.unproject(uv, 0)
     with pytest.raises(ValueError, match="forward"):
         cam.unproject([320, 200], 1.5)
+
+
+@pytest.fixture
+def d435i(inputs):
+    path, q, frame = inputs
+    frame.config.update(
+        zed=False, cabeca_realsense_como_zed=True, cabeca_realsense_enquadramento="largo"
+    )
+    frame.intrinsics = dict(
+        largura=640, altura=360, fx=414.0, fy=416.0, cx=319.0, cy=182.5,
+        distorcao=[0.0] * 5, modelo="distortion.inverse_brown_conrady",
+    )
+    # Use the synthetic mount above with independent RealSense optics.
+    mount = json.loads(path.read_text())
+    cfg = dict(
+        sensor="D435i",
+        intrinsics=frame.intrinsics,
+        R_camera_tronco=mount["R_camera_tronco"],
+        t_camera_tronco=mount["t_camera_tronco"],
+    )
+    path = path.with_name("d435i.json")
+    path.write_text(json.dumps(cfg))
+    return path, q, frame
+
+
+def test_d435i_projection_and_waist(d435i):
+    path, q, frame = d435i
+    cam = load_d435i(path, q, frame)
+    np.testing.assert_array_equal(cam.K, [[414, 0, 319], [0, 416, 242.5], [0, 0, 1]])
+    yaw, roll, pitch = [
+        Rotation.from_euler(axis, angle).as_matrix() for axis, angle in zip("zxy", q[12:15])
+    ]
+    expected = yaw @ [-0.0039635, 0, 0.044] + yaw @ roll @ pitch @ [0.06, 0.03, 0.42]
+    np.testing.assert_allclose(cam.position, expected)
+    for uv in ([310, 60], [405, 419], [320, 237]):
+        np.testing.assert_allclose(cam.project(cam.unproject(uv, 0), 0), uv)
+    for uv in ([310, 59], [405, 420], [640, 223], [-1, 213]):
+        with pytest.raises(ValueError, match="active D435i"):
+            cam.unproject(uv, 0)
+    with pytest.raises(ValueError, match="ZED"):
+        load_camera(path, q, frame)
+    q[14] = np.nan
+    with pytest.raises(ValueError, match="waist"):
+        load_d435i(path, q, frame)
+
+
+def test_d435i_template_requires_measured_mount(d435i):
+    path, q, frame = d435i
+    template = d435i_template(frame)
+    assert template == dict(
+        sensor="D435i", intrinsics=frame.intrinsics, R_camera_tronco=None, t_camera_tronco=None
+    )
+    path.write_text(json.dumps(template))
+    with pytest.raises(ValueError, match="Missing D435i camera-to-torso calibration"):
+        load_d435i(path, q, frame)
+    frame.intrinsics["fx"] += 1
+    with pytest.raises(ValueError, match="match live intrinsics"):
+        read_d435i(path, frame)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"zed": True},
+        {"cabeca_realsense_como_zed": False},
+        {"cabeca_realsense_enquadramento": "escala"},
+    ],
+)
+def test_d435i_rejects_unsupported_profile(d435i, change):
+    path, _, frame = d435i
+    frame.config.update(change)
+    with pytest.raises(ValueError, match="D435i"):
+        read_d435i(path, frame)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"fx": 0}, {"fy": -1}, {"cx": 640}, {"cy": 360}, {"cy": float("nan")},
+        {"modelo": "other"}, {"distorcao": []}, {"distorcao": [0, 0, 0, 0, 0.01]},
+        {"altura": 480}, {"largura": 1280},
+    ],
+)
+def test_d435i_template_rejects_bad_intrinsics(d435i, change):
+    _, _, frame = d435i
+    frame.intrinsics.update(change)
+    with pytest.raises(ValueError, match="intrinsics"):
+        d435i_template(frame)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"sensor": "ZED"},
+        {"intrinsics": None},
+        {"R_camera_tronco": np.diag([1, 1, -1]).tolist()},
+        {"R_camera_tronco": np.diag([1, 2, 0.5]).tolist()},
+        {"t_camera_tronco": [0, 0, 0]},
+        {"t_camera_tronco": [60, 30, 420]},
+    ],
+)
+def test_d435i_preflight_rejects_invalid_calibration(d435i, change):
+    path, _, frame = d435i
+    path.write_text(json.dumps(json.loads(path.read_text()) | change))
+    with pytest.raises(ValueError, match="D435i"):
+        read_d435i(path, frame)

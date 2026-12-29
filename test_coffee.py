@@ -88,8 +88,13 @@ def test_handle_and_tilt():
     s.wait(0.5)
     assert not b.grip.wrapped
     skills.pick_kettle(s, [0.335, 0.15])
+    assert b.grip.wrapped and b.jar_held > 0.5
+    # Match the runner's post-lift hold. Thumb contact can flicker for one
+    # 2 ms solver step as the lift ends. Require uninterrupted support
+    # throughout the hold and all three fingers in contact before pouring.
+    s.wait(0.56)
     assert b.grip.wrapped and b.grip.fingers == 3
-    assert b.jar_held > 0.5 and b.fingers("left", "chaleira") == 3
+    assert b.jar_held > 0.5 + 0.56 and b.fingers("left", "chaleira") == 3
     skills.pour(s, [0.34, -0.014], hold=1.8)
     assert touched == {s.m.geom("chaleira_alca_v").id}
     assert b.grip.wrapped and b.jar_held > 0.5

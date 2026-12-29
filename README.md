@@ -30,7 +30,7 @@ The [handle check](handle.py) stops the simulation before lifting if any of the 
 
 The robot model, coffee station, 120 mesh and texture files, control code and sample episode are included. The simulation and offline console work without sibling repositories, private model weights or robot services.
 
-Tested on Ubuntu 26.04, x86-64, with Python 3.12. The simulator uses EGL for offscreen rendering and GLFW for interactive windows. Install an EGL implementation, OpenGL and the DejaVu fonts. The following example uses [uv](https://docs.astral.sh/uv/).
+The offline tests and episode verifier run on Ubuntu 26.04 (x86-64) and Ubuntu 24.04 (ARM64, DGX Spark) with Python 3.12. The simulator uses EGL for offscreen rendering and GLFW for interactive windows. Install an EGL implementation, OpenGL and the DejaVu fonts. The following example uses [uv](https://docs.astral.sh/uv/).
 
 ```bash
 git clone https://github.com/i2ca/prometheus-auto-coffee.git
@@ -55,14 +55,70 @@ If you already have Python 3.12 with venv, you can use `python3.12 -m venv .venv
 | `./prometheus locate` | Find five landmarks in a head image using GPT-6.3 and check errors against the simulated scene. |
 | `./prometheus head --video` | Run the fixed skill sequence using only the head camera for GPT localization and record the result. |
 | `./prometheus head --dashboard-demo` | Try the web console offline with a recorded camera image and GPT response. |
-| `./prometheus head --real --stages 1` | View the physical head camera and telemetry. Click **Locate mug** to send one image to GPT-6.3. Motor commands are disabled. |
+| `./prometheus head --dashboard-gpt --open-browser` | Let GPT-6.3 choose actions from MuJoCo images in the web console. No physical robot connection. |
+| `./prometheus configure` | Create a private bench template in `config/local/` offline. Keep existing measurements. |
+| `./prometheus dex3` | Record unloaded pressure noise from the right hand. See [Dex3 measurements](docs/real-robot.md#right-dex3-contact-measurements). No motion or configuration changes. |
+| `./prometheus head --real --stages 1` | View the physical head camera and telemetry. **Locate mug** and **Inspect scene** each send one image to GPT-6.3. Motor commands are disabled. |
 | `./prometheus verify runs/EPISODE` | Check a complete new recording. Replace `runs/EPISODE` with the path printed at startup. |
 
 New episodes use separate directories in `runs/`. The launcher leaves [the reference episode](demo/) intact. To compare object placements or use a specific output directory, see [Running experiments](docs/skills.md#running-experiments).
 
 ### Physical G1 and the web console
 
-The experimental `--real` flag switches stage 1 to the team's Jetson camera and v3 bridge. Open the full local URL printed by the launcher. The [operator guide](docs/real-robot.md) covers camera setup, measured calibration, read-only planning and the separate `--execute` option for one supervised trial with an empty mug. The code has been tested against emulated hardware. Physical grasp performance is unverified. All five-stage demos and measurements here are simulated.
+Run the console on the DGX and open the full private URL printed by the launcher. In **Shadow** it reads existing [Jetson services](docs/real-robot.md#required-jetson-services) over ZMQ and HTTP. A camera alone supports pixel localization. Path checks also need fresh bridge telemetry, a matching camera profile and measured bench data.
+
+To try the five **Coffee tasks** with the robot switched off, run `./prometheus head --dashboard-demo --open-browser`. Select a task to see its recorded example. **Simulate** runs a fresh local MuJoCo episode through that task, including preceding stages. The result appears below the video. In Demo and Shadow these tests use no GPT calls or motor commands. **Go to mug controls** returns to the separate stage 1 workflow. Stages 2–5 are simulation only.
+
+In **GPT-6.3 · MuJoCo**, select **01 Pick up the mug** and press **Run stage 1** to test only the mug. The simulation pauses for two visual decisions, first to reach and then to lift. **Awaiting GPT** shows the time spent waiting for the current decision. During movement the clock shows simulated time. The dashboard targets real-time playback at 25 frames per second and never fast-forwards through a model delay. Each run uses model quota. **Stop simulation** cancels the run.
+
+**Robot feedback** shows the peak motor average and separate casing and winding readings. The [application interlock](docs/real-robot.md#motor-temperatures) requires casing temperatures below 75 °C and winding temperatures below 90 °C for the upper body. The display warns at 60 °C casing. The cutoffs are in [real_thermal.py](real_thermal.py). Check both channels in Shadow after any change.
+
+The [operator guide](docs/real-robot.md) covers [private station files](docs/real-robot.md#private-station-files), the bundled [nominal D435i mount](config/g1-d435i-mount.urdf) for Shadow and the separate supervised D435i trial. Keep measurements, calibration and captures local. The integrated physical pickup has not been tested end to end. All five-stage demos and measurements here are simulated.
+
+#### Real mug pickup workflow
+
+Run `./prometheus pickup` to open a real, read-only stage 1 session. **Locate mug** works at rest. In Shadow, the D435i estimates the tabletop plane from each depth capture and computes the local table height relative to the pelvis at the mug. The rim adds the measured mug height. See [height diagnostics](docs/real-robot.md#diagnose-grasp-height-without-motion) for the IMU comparison. The experimental `./prometheus pickup --execute --level-table` session uses this correction with an independent vertical height check. Omitting `--level-table` during execution selects the fixed bench profile.
+
+**Plan pickup with GPT-6.3** requires the measured right arm in the team's initial pose with the right hand open. It obtains a new image for localization. After a valid metric fit, it sends the same image again along with the measured rim, right arm, right Dex3, waist and IMU data. GPT can propose the ordered reach and lift skills or stop. Local code checks fresh sensor readings, computes the path from the measured joints and verifies it again. No model output supplies motor targets. Planning never sends actuator commands.
+
+**Base tilt / limit** shows the larger absolute value of IMU roll and pitch. The starting pose check allows up to 0.075 rad per axis, set by `BASE_TILT_LIMIT_RAD` in [real_motion.py](real_motion.py). A successful pose check lets the operator request planning. The D435i preview accepts an XY difference of up to 15 mm between RGB and depth centers in one capture, set by `RGB_DEPTH_LIMIT_MM` in [real.py](real.py). The separate limit for rim movement between captures remains 4 mm.
+
+Run `./prometheus pickup --enable-poses` for **Real poses · Pickup planning only**. The console opens without moving the robot. A local operator can request **Move to initial pose** from measured rest or **Return to rest pose** from the measured initial pose. Both presets move **both arms, both hands and the waist**. Check the [operator procedure](docs/real-robot.md#initial-pose-on-prometheus) before confirming either preset.
+
+For [one supervised physical trial](docs/real-robot.md#one-supervised-trial), run `./prometheus pickup --execute`. The same console offers **Move to initial pose** from rest and **Return to rest pose** from initial before the trial. After a preset, follow the local bridge recovery procedure and verify the initial pose before planning. The operator must have exclusive control, a clear workspace and the hardware stop within reach. Launching the console sends no motion command. Select **Plan pickup with GPT-6.3** to compute a fresh plan. Review the result, confirm locally and click **Start pickup** once. Only the right hand attempts the grasp. The controller supports the measured left arm posture with joint 20 passive. No saved preview can start a trial. The console never rearms the bridge.
+
+#### Coffee console
+
+```bash
+./prometheus coffee
+```
+
+The console opens on a free loopback port. **Move to initial pose** and **Return to rest pose** show the two directions of the simulated right arm transition. Each numbered task runs a fresh local MuJoCo episode through the selected stage. The simulated kettle skills use the left hand. **Stop simulation** or Escape cancels the current simulation. The real camera and feedback remain read-only in their own panel. Neither the simulation nor its stop button controls Prometheus. The seven simulation buttons use no GPT quota. **Locate mug** and **Inspect scene** send a real image to GPT when selected.
+
+#### Connect to Prometheus
+
+The team's Jetson launcher is `~/Script_Prometheus_int/init_prometheus-vla.sh` on `ssh unitree@192.168.123.164`. It starts cameras, diagnostics on port 8095 and the v3 bridge. It can change control mode and issue motor commands. Leave it running if the local operator has already started it. For [camera-only operation](docs/real-robot.md#if-the-console-is-waiting-for-the-head-camera), the bridge can remain off.
+
+Open the read-only console from a terminal on the DGX. The shortcut selects an available loopback port and accepts no motion flags.
+
+```bash
+cd ~/humanoid/prometheus-auto-coffee
+./prometheus pickup-check
+```
+
+Check **Shadow · Motion off** and **Live**. **Locate mug** sends one frame to GPT-6.3. The page shows the wait time, keeps the head feed live and offers the selected still below the camera. With telemetry, a matching camera profile and bench geometry, the rim coordinates are X forward, Y left and Z up in millimeters from the pelvis. Z comes from table height plus mug height. A nominal URDF mount gives an estimate that needs independent verification.
+
+With fresh telemetry and a calibrated D435i, the yellow outline shows the allowed rim center region in the live image. It does not account for obstacles or guarantee reach. The overlay is drawn by the browser and stays out of the image sent to GPT.
+
+Check **Robot feedback → Starting pose**. **Shadow OK** means the posture passes the initial checks. **Check pose** lists the issues. Shadow starts with measured joint positions and plans only the right arm and right Dex3. No recording pose is required. **Right-hand path checked** confirms the model checks only. The physical robot receives no motion commands.
+
+#### Adjust the physical station
+
+- **Right Dex3.** The operator confirmed a contact threshold of 1.922 kPa for lifting this empty mug. The active value belongs in `contact_kpa` in `config/local/bench.json`. Keep the validation record in `config/local/dex3-contact.json`. For an unvalidated candidate, leave `contact_kpa` null and use `shadow_contact_kpa` for previews only.
+- **Calibrated D435i.** The DGX reads the private `config/local/head-d435i.json` by default. Preserve it when it contains a measured pose. Importing the URDF with `--replace` overwrites that pose. See the [coordinate convention and verification procedure](docs/real-robot.md#d435i-head-mount-in-shadow).
+- **Camera.** The nominal head mount in [config/g1-d435i-mount.urdf](config/g1-d435i-mount.urdf) places the D435 link 57.62 mm forward, 17.53 mm left and 429.87 mm above the torso origin, pitched 47.6° down. To adjust it, copy the file into `config/local/`, edit `xyz` in meters and `rpy` in radians, then [import that copy](docs/real-robot.md#d435i-head-mount-in-shadow). The active profiles are `config/local/head-d435i.json` and `config/local/head-zed.json`. Verify nominal XY independently.
+- **Table and mug.** The application reads `config/local/bench.json`. Enter the signed height of the tabletop relative to the pelvis origin in meters, positive upward. The corrected measurement of 58 mm above the pelvis gives `table_z_m = 0.058`. An 83 mm mug then places the rim at Z = +141 mm. Keep measurement notes in `config/local/bench-measurements.json`. The earlier floor estimate is superseded. Leave `contact_kpa` null until validated for this hand. Restart the idle console after bench changes.
+- **Measured 70 mm mug.** For the operator's 83 mm tall mug, use `mug_diameter_m = 0.070` and `mug_height_m = 0.083`. The right-hand approach uses the measured rim and adjusts the wrist offset for the change in radius. The recorded simulation retains its original 80 mm mug. See the [vision thresholds and diagnostics](docs/real-robot.md#measure-and-check-a-path-without-motion).
 
 ### Choose who turns on the kettle
 
@@ -82,7 +138,7 @@ Use the [head-camera guide](docs/head-vision.md) to test `vision.locate_gpt()`, 
 
 The reference episode uses the **Codex CLI** with an authenticated account that can access `gpt-6.3-astra`. The optional GPT mode makes eight calls, uses account quota and sends simulated camera panels, task instructions and the completed command history to the model. Inference pauses the simulation clock. The local mode and video playback work offline.
 
-Run `./prometheus gpt --video` from a regular terminal or VS Code. The simulator prints the selected Codex executable at startup. It first checks `PATH`. On Linux x86-64 it can also use the newest executable bundled with the OpenAI extension in `~/.vscode/extensions/`. If neither is available, install the standalone Codex CLI and run `codex login`.
+Run `./prometheus gpt --video` from a regular terminal or VS Code. The simulator prints the selected Codex executable at startup. It first checks `PATH`. On Linux x86-64 and ARM64 it can also use the newest native executable bundled with the OpenAI extension in `~/.vscode/extensions/`. If neither is available, install the standalone Codex CLI and run `codex login`.
 
 1. [Vision](vision.py) finds circular features by color and shape in a calibrated overhead RGB view. Letters identify targets on the camera panel.
 2. [The visual policy](policy.py) asks the model to select one command and target using that panel, the head camera, an external view and a close-up. See the [image before pouring](demo/decisions/07.png), [instructions](demo/decisions/07.txt) and [response](demo/decisions/07.json).

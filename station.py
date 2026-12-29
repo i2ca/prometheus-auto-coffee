@@ -9,8 +9,14 @@ from pathlib import Path
 
 import cv2
 
+from stages import ALL_STAGES
+from video import FILENAMES
+
 WEB = Path(__file__).resolve().with_name("web")
 FILES = {"/": "index.html", "/station.css": "station.css", "/station.js": "station.js"}
+REPLAYS = {
+    f"/api/replay/{n}": WEB.parent / "demo" / "videos" / FILENAMES[n] for n in ALL_STAGES
+}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -34,7 +40,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header(
                 "Content-Security-Policy",
-                "default-src 'self'; img-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
+                "default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; "
+                "style-src 'self' 'unsafe-inline'; "
                 "frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
             )
             self.end_headers()
@@ -60,9 +67,25 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(403, {"error": "Open the local URL printed in the terminal."})
         elif self.path == "/api/state":
             self.reply(200, self.server.station.snapshot())
-        elif self.path == "/api/frame.jpg":
+        elif self.path == "/api/coffee.jpg":
+            frame = self.server.station.coffee_frame
+            if frame is None:
+                return self.reply(404, {"error": "No simulation frame"})
+            self.reply(200, frame, "image/jpeg")
+        elif self.path in REPLAYS:
             try:
-                frame = self.server.station.camera.latest()
+                clip = REPLAYS[self.path].read_bytes()
+            except OSError:
+                return self.reply(404, {"error": "Simulation replay unavailable."})
+            self.reply(200, clip, "video/mp4")
+        elif self.path in ("/api/frame.jpg", "/api/reference.jpg"):
+            try:
+                if self.path == "/api/reference.jpg":
+                    frame = self.server.station.reference_frame
+                    if frame is None:
+                        return self.reply(404, {"error": "No reference image"})
+                else:
+                    frame = self.server.station.camera.latest()
                 ok, image = cv2.imencode(
                     ".jpg", frame.rgb[:, :, ::-1], [cv2.IMWRITE_JPEG_QUALITY, 88]
                 )
@@ -84,7 +107,10 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(size))
             if not isinstance(body, dict):
                 raise ValueError("Expected a JSON object")
-            self.server.station.command(self.path, body.get("challenge"))
+            if self.path == "/api/start" and "measured_mm" in body:
+                self.server.station.command(self.path, body.get("challenge"), measured_mm=body["measured_mm"])
+            else:
+                self.server.station.command(self.path, body.get("challenge"))
         except (ValueError, RuntimeError) as exc:
             return self.reply(409, {"error": str(exc)})
         self.reply(200, {"ok": True})

@@ -12,6 +12,8 @@ from time import monotonic, time
 import numpy as np
 import zmq
 
+from real_thermal import Temperatures, read_temperatures
+
 # SDK right hand = thumb, index, middle. In the MJCF it is thumb, middle, index.
 _HAND_ORDER = [0, 1, 2, 5, 6, 3, 4]  # self-inverse
 _ARM = slice(29, 36)
@@ -24,7 +26,7 @@ HAND_SPEED = 1.0
 HAND_MIN = np.array([0, -0.92, -1.74, 0, 0, 0, 0]) * 0.85
 HAND_MAX = np.array([0, 0, 0, 1.57, 1.74, 1.57, 1.74]) * 0.85
 HAND_MAX[1] = 0.724312  # open thumb
-_TAU = np.array([10, 10, 10, 10, 3, 3, 3] * 2)
+_TAU = np.array([10, 10, 10, 10, 3, 3, 3])
 # 6004 broadcasts every 0.5 s. The other streams need substantially tighter checks.
 _FRESH = {6001: 0.20, 6002: 0.20, 6004: 1.25, 6007: 0.20}
 _MAX_SILENCE = 0.1
@@ -66,13 +68,17 @@ class State:
     temperature: float
     pressure: np.ndarray | None
     hand_time: float
+    thermal: Temperatures | None = None
+    thermal_block: str = "Motor temperatures unavailable."
 
     @property
     def ready(self):
-        return self.mode == "loco" and not self.panic and self.gpio_ok and self.temperature < 60.0
+        return (self.mode == "loco" and not self.panic and self.gpio_ok
+                and self.thermal is not None and monotonic() < self.thermal.expires
+                and not self.thermal_block)
 
 
-def _state(messages, now):
+def _state(messages, now, thermal):
     for port, limit in _FRESH.items():
         if port not in messages or now - messages[port][0] >= limit:
             raise RuntimeError(f"Missing or stale bridge data on port {port}")
@@ -92,6 +98,7 @@ def _state(messages, now):
         return np.concatenate((q[:22], np.zeros(7), q[22:], fingers[_HAND_ORDER]))
 
     temperatures = _array([m["temperature"] for m in motors[12:29]], (17,))
+    block = thermal.block(temperatures, now) if thermal else "Motor temperatures unavailable."
     machine = body["mode_machine"]
     if type(machine) is not int or not 0 <= machine <= 255:
         raise RuntimeError("Invalid G1 mode_machine")
@@ -105,6 +112,8 @@ def _state(messages, now):
         reason=str(panic["motivo"]),
         rpy=_array(body["imu_state"]["rpy"], (3,)),
         temperature=float(temperatures.max()),
+        thermal=thermal if thermal and now < thermal.expires else None,
+        thermal_block=block,
         pressure=pressure,
         hand_time=messages[6002][0],
     )
@@ -120,12 +129,17 @@ def _commands(start, arm, fingers, gravity):
     mc[29]["q"] = 1.0
     for i, (kp, kd) in enumerate(((300, 3), (100, 4), (300, 3)), 12):
         mc[i] = _motor(start.q[i], kp, kd, mode=1)
-    tau = np.zeros(14) if gravity is None else np.clip(_array(gravity, (14,)), -_TAU, _TAU)
+    # arm_sdk takes both arms. Hold the measured left pose with the panel's
+    # gains. Never target the nominal left preset or energize passive joint 20.
+    tau = np.zeros(14) if gravity is None else _array(gravity, (14,))
     for i in range(15, 29):
-        q = start.q[i] if i < 22 else arm[i - 22]
-        kp, kd = (40, 1.5) if i in (19, 20, 21, 26, 27, 28) else (80, 3)
-        # The team's executor leaves the damaged left wrist pitch unpowered.
-        mc[i] = _motor(q, mode=1) if i == 20 else _motor(q, kp, kd, tau[i - 15], mode=1)
+        if i == 20:
+            mc[i] = _motor(start.q[i], mode=1)
+            continue
+        j = (i - 15) % 7
+        kp, kd = (40, 1.5) if j >= 4 else (80, 3)
+        q = start.q[i] if i < 22 else arm[j]
+        mc[i] = _motor(q, kp, kd, float(np.clip(tau[i - 15], -_TAU[j], _TAU[j])), mode=1)
     body = dict(mode_pr=1, mode_machine=start.mode_machine, motor_cmd=mc)
     hand = [_motor(q, 0.5, 0.1, mode=16 | i) for i, q in enumerate(fingers[_HAND_ORDER])]
     return {"topic": "rt/arm_sdk", "data": body}, {
@@ -164,9 +178,12 @@ class Bridge:
     the bridge. Always have the physical emergency stop available.
     """
 
-    def __init__(self, host, *, writable=False):
+    def __init__(self, host, *, writable=False, panic_only=False):
+        if writable and panic_only:
+            raise ValueError("A stop-only session cannot stream arm targets")
         self.host = host
         self.writable = writable
+        self._can_stop = writable or panic_only
         self._panic_connected = False
         self._lock = Condition()
         self._closed = Event()
@@ -176,13 +193,17 @@ class Bridge:
         self._start = None
         self._fault = ""
         self._outputs = []
+        self._thermal = None
         try:
             if writable:
                 for port in (6000, 6003):
                     self._outputs.append(_socket(host, port, zmq.PUSH))
             self._worker = Thread(target=self._watch, daemon=True, name="v3-bridge")
+            self._thermometer = Thread(target=self._watch_thermal, daemon=True, name="g1-thermal")
+            self._thermometer.start()
             self._worker.start()
         except BaseException:
+            self._closed.set()
             for sock in self._outputs:
                 sock.close()
             raise
@@ -205,23 +226,37 @@ class Bridge:
         if self._closed.is_set() or self._fault:
             raise RuntimeError(self._fault or "Bridge closed")
         now = monotonic()
-        state = _state(self._messages, now)
+        state = _state(self._messages, now, self._thermal)
         if self._start is not None:
             if now - self._last >= _MAX_SILENCE:
                 raise RuntimeError("G1 command watchdog expired")
             if not self._panic_connected:
                 raise RuntimeError("Lost panic channel")
             if not state.ready or state.mode_machine != self._start.mode_machine:
-                raise RuntimeError(f"G1 interlock changed: {state.reason or state.mode}")
+                raise RuntimeError(f"G1 interlock changed: {state.thermal_block or state.reason or state.mode}")
             if np.max(np.abs(state.q[_ARM] - self._arm)) > 0.15:
                 raise RuntimeError("Right arm tracking error exceeds 0.15 rad")
+            if np.max(np.abs(state.q[15:22] - self._start.q[15:22])) > 0.04:
+                raise RuntimeError("Left arm moved during pickup")
         return state
+
+    def _watch_thermal(self):
+        # HTTP must never delay the ZMQ command watchdog or stop requests.
+        while not self._closed.is_set():
+            try:
+                sample = read_temperatures(self.host)
+            except Exception:
+                sample = None
+            with self._lock:
+                self._thermal = sample
+                self._lock.notify_all()
+            self._closed.wait(0.25)
 
     def _watch(self):
         sockets = {}
         panic = None
         try:
-            if self.writable:
+            if self._can_stop:
                 panic = _socket(self.host, 6006, zmq.PUSH)
             poller = zmq.Poller()
             for port in _FRESH:
@@ -287,13 +322,20 @@ class Bridge:
         with self._lock:
             return self._start is not None
 
+    @property
+    def stop_connected(self):
+        """The local stop socket is writable. Delivery still requires a live network."""
+        with self._lock:
+            return (self._can_stop and self._panic_connected
+                    and not self._closed.is_set() and not self._fault)
+
     def telemetry(self):
         """For the dashboard only. Observe live status even after a local stop."""
         with self._lock:
             if self._closed.is_set():
                 raise RuntimeError("Bridge closed")
             try:
-                return _state(self._messages, monotonic())
+                return _state(self._messages, monotonic(), self._thermal)
             except Exception as exc:
                 raise RuntimeError(f"Cannot read G1 telemetry: {exc}") from exc
 
@@ -358,6 +400,14 @@ class Bridge:
                 self._trip(f"G1 command rejected: {exc}")
                 raise RuntimeError(self._fault) from exc
 
+    def request_stop(self):
+        """Immediately request the v3 latch, including during a Jetson pose."""
+        with self._lock:
+            if not self._can_stop or self._closed.is_set():
+                raise RuntimeError("No software stop channel. Use the physical stop.")
+            self._trip("Operator stop requested")
+            self._stopped.set()
+
     def stop(self):
         """Latch the trial. True only on a positive live v3 panic status."""
         with self._lock:
@@ -371,5 +421,6 @@ class Bridge:
             self.stop()
             self._closed.set()
             self._worker.join(timeout=0.5)
+            self._thermometer.join(timeout=0.6)
             for sock in self._outputs:
                 sock.close()

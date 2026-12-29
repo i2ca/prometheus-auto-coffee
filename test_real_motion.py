@@ -70,6 +70,7 @@ class FakeBridge:
     def send(self, arm, hand, *, gravity):
         assert self.armed and arm.shape == hand.shape == (7,)
         assert gravity.shape == (14,) and np.isfinite(gravity).all()
+        assert gravity[5] == 0
         self.sent.append((self.clock.now, np.r_[arm, hand]))
         q = self.state.q.copy()
         q[RIGHT], q[DEX] = arm, hand
@@ -228,6 +229,35 @@ def test_table_clearance_checked_again_from_measured_pose(plan):
     q[13] += 0.03  # a small roll moves the hand closer to the table
     with pytest.raises(ValueError, match="table clearance"):
         plan.check_geometry(q, 0.007)
+
+
+@pytest.mark.parametrize("axis", [0, 1])
+@pytest.mark.parametrize("tilt, blocked", [(0.070, False), (-0.075, False), (0.0751, True), (-0.076, True)])
+def test_pickup_base_tilt_limit(axis, tilt, blocked):
+    state = measured_start()
+    state.q[RIGHT] = motion.INITIAL_RIGHT
+    state.rpy[axis] = tilt
+    issues = motion.start_pose_issues(state, initial_pose=True)
+    assert any("base tilt" in issue for issue in issues) == blocked
+
+
+def test_shadow_measured_start_and_contact_candidate(tmp_path, bridge):
+    start = measured_start()
+    start.q[20] += 0.3
+    assert not motion.start_pose_issues(start, shadow=True)
+    with pytest.raises(RuntimeError, match="left wrist pitch"):
+        motion.check_pose(start)
+    path = tmp_path / "bench.json"
+    path.write_text(json.dumps(dict(table_z_m=0, mug_height_m=0.09, mug_diameter_m=0.08,
+                                    contact_kpa=None, shadow_contact_kpa=2.0)))
+    with pytest.raises(ValueError):
+        BenchSetup.load(path)
+    bench = BenchSetup.load(path, observation=True)
+    preview = MugPlan(start, (0.310, -0.170), bench, shadow=True)
+    np.testing.assert_array_equal(preview.sim.q[15:22], start.q[15:22])
+    with pytest.raises(RuntimeError, match="Shadow"):
+        run_trial(preview, bridge, lambda: None, bridge.report)
+    assert not bridge.armed and not bridge.sent
 
 
 def test_require_measured_bench_values(tmp_path, plan):

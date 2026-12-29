@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<!-- Nominal head camera geometry for Shadow, in meters and radians.
+     Source: Unitree G1, UnifoLM-WLA-Prometheus @ e21897adb7c79cac0839faae5da9a4f42364edcb
+     lerobot-ext/assets/g1/g1_body29_hand14.urdf, d435_joint.
+     Keep sensor-specific measurements and corrections in config/local/. -->
+<robot name="g1_head_mount">
+  <link name="torso_link"/>
+  <link name="d435_link"/>
+  <joint name="d435_joint" type="fixed">
+    <parent link="torso_link"/>
+    <child link="d435_link"/>
+    <origin xyz="0.0576235 0.01753 0.42987" rpy="0 0.8307767239493009 0"/>
+  </joint>
+</robot>

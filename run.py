@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
@@ -43,6 +44,7 @@ class Episode:
         self.done = False
         self.arc = None
         self.window = None
+        self.observer = None
         s.hook = self.advance
 
     def advance(self, s):
@@ -78,6 +80,8 @@ class Episode:
             )
             self.log.write(json.dumps(row, ensure_ascii=False) + "\n")
             self.frame_count += 1
+            if self.observer:
+                self.observer.frame(s, info, b.flow)
             if self.window:
                 self.window.update(s, info, b.flow)
 
@@ -129,7 +133,7 @@ class Episode:
                 break
         raise RuntimeError("The kettle did not reach automatic shutoff.")
 
-    def run(self, through=None, window=False, *, stages=None, wait_for_human=False):
+    def run(self, through=None, window=False, *, stages=None, wait_for_human=False, renderer=None):
         if through is not None and (through not in ALL_STAGES or stages is not None):
             raise ValueError("Choose either through (1 to 5) or stages.")
         stages = validate(ALL_STAGES[:through] if stages is None else stages)
@@ -139,6 +143,8 @@ class Episode:
         timeline = tuple(i for i in ALL_STAGES if i in stages or (i == 3 and self.human_kettle))
         self.stage = timeline[0]
         self.policy = Policy(self.out / "decisions", self.mode, stages)
+        if self.observer:
+            self.policy.cancelled = self.observer.cancelled
         self.log = (self.out / "frames.jsonl").open("w")
         s = self.sim
         try:
@@ -146,7 +152,9 @@ class Episode:
                 from window import Window
 
                 self.window = Window(s)
-            with mj.Renderer(s.m, 720, 960) as renderer:
+            # A dashboard owns its renderer through the final camera capture.
+            context = nullcontext(renderer) if renderer is not None else mj.Renderer(s.m, 720, 960)
+            with context as renderer:
                 s.wait(0.50, "Inspect the work surface")
                 for stage in timeline:
                     self.stage = stage
@@ -155,9 +163,13 @@ class Episode:
                         self.assist_kettle(wait_for_human)
                     else:
                         for _ in range(sum(v[0] == stage for v in ACTIONS.values())):
+                            if self.observer:
+                                self.observer.deciding(self)
                             cmd, xy, cup_xy = self.policy.command(
                                 renderer, s.d, stage, self.bench.flow
                             )
+                            if self.observer:
+                                self.observer.selected(self, cmd)
                             self.execute(cmd, xy, cup_xy)
                     self.done = self.bench.passed(stage)
                     if self.done:

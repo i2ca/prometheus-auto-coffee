@@ -2,22 +2,38 @@
 
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
 from scipy.spatial.transform import Rotation
 
 import skills
-from engine import ARM, HAND, Sim, min_jerk, mj
+from engine import ARM, HAND, OPEN, Sim, min_jerk, mj
 from real_bridge import HAND_MAX, HAND_MIN, contact_kpa
+from rim_fit import supported_mug_size
+from stages import commands_for
 
-# The team's 'gravacao' pose (pose_partida_dex1.json). This code never moves to it.
+# The legacy physical trial expects 'gravacao'. Shadow starts at the measured joints.
 START_LEFT = np.array([-0.7454, 1.0384, 0.3919, 0.8143, -0.0516, -0.1821, 0.1864])
 START_RIGHT = np.array([-0.7381, -1.0468, -0.388, 0.8155, 0.0462, -0.1853, -0.1786])
+# right_descanso in the team's pose_partida_dex1.json, used to identify rest.
+REST_RIGHT = np.array([0.2923, -0.2178, 0.0289, 0.9804, -0.0503, 0.0711, 0.0115])
+# right_inicial, distinct from both right_descanso and right_gravacao.
+INITIAL_RIGHT = np.array([-0.6548, -0.9813, -0.4578, 0.2102, 0.5181, 0.3709, 1.0987])
+INITIAL_LEFT = np.array([-0.5272, 0.8661, 0.5403, 0.093, -0.6121, 0.5529, -0.9126])
 RIGHT = ARM["right"]
 DEX = HAND["right"]
+MUG_X = (0.265, 0.390)
+MUG_Y = (-0.255, -0.115)
+BASE_TILT_LIMIT_RAD = 0.075
+# Preset recognition only. The trajectory starts at measured angles.
+INITIAL_RIGHT_LIMITS = np.array([0.15, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14])
+INITIAL_FINGER_SPEED = 0.18  # rad/s, measured peak across the right Dex3
 PERIOD = 0.02
+BENCH_FIELDS = {"table_z_m", "mug_height_m", "mug_diameter_m", "contact_kpa"}
+ARM_JOINTS = ("shoulder pitch", "shoulder roll", "shoulder yaw", "elbow",
+              "wrist roll", "wrist pitch", "wrist yaw")
 
 
 @dataclass(frozen=True)
@@ -25,25 +41,43 @@ class BenchSetup:
     table_z_m: float
     mug_height_m: float
     mug_diameter_m: float
-    contact_kpa: float
+    contact_kpa: float | None
+    shadow_contact_kpa: float | None = None
+
+    @property
+    def prometheus_mug(self):
+        return (self.table_z_m, self.mug_height_m, self.mug_diameter_m) == (0.058, 0.083, 0.070)
+
+    def supports_geometry(self, *, shadow):
+        if self.prometheus_mug:
+            return True
+        max_table_z = 0.060 if shadow else 0.020
+        return (-0.100 <= self.table_z_m <= max_table_z
+                and supported_mug_size(self.mug_height_m, self.mug_diameter_m, shadow=shadow))
 
     @classmethod
-    def load(cls, path):
+    def load(cls, path, *, observation=False):
         values = json.loads(Path(path).expanduser().read_text())
+        candidate = values.pop("shadow_contact_kpa", None) if isinstance(values, dict) else None
+        if candidate is not None and (
+            not observation or values.get("contact_kpa") is not None
+            or type(candidate) not in (int, float) or not np.isfinite(candidate) or candidate <= 0
+        ):
+            raise ValueError("A positive shadow_contact_kpa requires Shadow mode and null contact_kpa")
         if (
             not isinstance(values, dict)
-            or set(values) != set(cls.__annotations__)
-            or any(type(v) not in (int, float) or not np.isfinite(v) for v in values.values())
+            or set(values) != BENCH_FIELDS
+            or any(type(v) not in (int, float) or not np.isfinite(v)
+                   for key, v in values.items()
+                   if not (observation and key == "contact_kpa" and v is None))
         ):
             raise ValueError(
                 "Supply measured table_z_m, mug_height_m, mug_diameter_m and contact_kpa"
             )
-        b = cls(**values)
+        b = cls(**values, shadow_contact_kpa=candidate)
         if not (
-            -0.10 <= b.table_z_m <= 0.02
-            and 0.085 <= b.mug_height_m <= 0.095
-            and 0.078 <= b.mug_diameter_m <= 0.082
-            and b.contact_kpa > 0
+            b.supports_geometry(shadow=observation)
+            and (b.contact_kpa is None and observation or b.contact_kpa is not None and b.contact_kpa > 0)
         ):
             raise ValueError(
                 "Outside the supported workbench or mug geometry, or invalid tactile threshold"
@@ -51,21 +85,79 @@ class BenchSetup:
         return b
 
 
-def check_pose(state):
-    if (
-        np.max(np.abs(state.q[12:15])) > 0.055
-        or np.max(np.abs(state.rpy[:2])) > 0.05
-        or np.max(np.abs(state.q[15:22] - START_LEFT)) > 0.14
-        or np.max(np.abs(state.q[RIGHT] - START_RIGHT)) > 0.14
-        or np.max(np.abs(state.dq[12:36])) > 0.15
-    ):
-        raise RuntimeError("Expected a stationary G1 in the team's recording pose, waist straight")
+def right_at_rest(state):
+    # Match the panel's shoulder pitch, roll and elbow test on the right side.
+    return bool(np.max(np.abs((state.q[RIGHT] - REST_RIGHT)[[0, 1, 3]])) < 0.30)
+
+
+def pickup_start_readings(state):
+    return dict(
+        shoulder_error_rad=float(abs(state.q[RIGHT][0] - INITIAL_RIGHT[0])),
+        shoulder_limit_rad=float(INITIAL_RIGHT_LIMITS[0]),
+        finger_speed_rad_s=float(np.max(np.abs(state.dq[DEX]))),
+        finger_limit_rad_s=INITIAL_FINGER_SPEED,
+    )
+
+
+def right_pose(state):
+    """Classify the measured arm. Never substitute the preset for joint feedback."""
+    if np.all(np.abs(state.q[RIGHT] - INITIAL_RIGHT) <= INITIAL_RIGHT_LIMITS):
+        return "initial"
+    if np.max(np.abs(state.q[RIGHT] - REST_RIGHT)) <= 0.14:
+        return "rest"
+    return "other"
+
+
+def start_pose_issues(state, *, shadow=False, initial_pose=False, check_support=False):
+    """Use the same measured pose criteria in the console and the planner."""
+    issues = []
+    for label, angles, limit in (("waist", state.q[12:15], 0.055),
+                                 ("base tilt", state.rpy[:2], BASE_TILT_LIMIT_RAD)):
+        error = np.max(np.abs(angles))
+        if error > limit:
+            issues.append(f"{label} {error:.3f} rad (limit {limit:g})")
+    if initial_pose:
+        if check_support:
+            # Joint 20 stays passive, but is still monitored for motion.
+            left_error = np.abs(state.q[15:22] - INITIAL_LEFT)
+            left_error[20 - 15] = 0
+            j = int(left_error.argmax())
+            if left_error[j] > 0.14:
+                issues.append(f"left {ARM_JOINTS[j]} off by {left_error[j]:.3f} rad")
+        errors = np.abs(state.q[RIGHT] - INITIAL_RIGHT)
+        i = np.argmax(errors - INITIAL_RIGHT_LIMITS)
+        if errors[i] > INITIAL_RIGHT_LIMITS[i]:
+            issues.append(f"initial pose required, right {ARM_JOINTS[i]} off by {errors[i]:.4f} rad "
+                          f"(limit {INITIAL_RIGHT_LIMITS[i]:.3f})")
+        speed = np.max(np.abs(state.dq[DEX]))
+        if speed > INITIAL_FINGER_SPEED:
+            issues.append(f"right fingers moving at {speed:.4f} rad/s (limit {INITIAL_FINGER_SPEED:.3f})")
+    elif not shadow:
+        for side, angles, target in (("left", state.q[15:22], START_LEFT), ("right", state.q[RIGHT], START_RIGHT)):
+            errors = np.abs(angles - target)
+            i = np.argmax(errors)
+            if errors[i] > 0.14:
+                issues.append(f"{side} {ARM_JOINTS[i]} off by {errors[i]:.3f} rad (limit 0.14)")
+    if np.max(np.abs(state.dq[12:36])) > 0.15:
+        issues.append("upper body moving")
+    if shadow and not initial_pose and right_at_rest(state):
+        if np.max(np.abs(state.dq[DEX])) > 0.15:
+            issues.append("right fingers moving")
+        return issues
     hand = state.q[DEX]
     if (
         np.max(np.abs(hand - np.clip(hand, HAND_MIN, HAND_MAX))) > 0.10
         or np.max(np.abs(hand[2:])) > 0.25
     ):
-        raise RuntimeError("Start with the right hand open and unloaded")
+        issues.append("check right hand opening")
+    return issues
+
+
+def check_pose(state, *, shadow=False, initial_pose=False, check_support=False):
+    issues = start_pose_issues(state, shadow=shadow, initial_pose=initial_pose, check_support=check_support)
+    if issues:
+        raise RuntimeError(("Check measured pose. " if shadow or initial_pose else "Recording pose required. ")
+                           + ". ".join(issues))
 
 
 def unchanged(start, current):
@@ -103,12 +195,28 @@ class MugPlan:
     No simulator steps, simulated object poses or simulator torques are sent.
     """
 
-    def __init__(self, initial, xy, bench):
-        check_pose(initial)
+    def __init__(self, initial, xy, bench, *, shadow=False, requested_skills=None, table_offset_mm=None):
+        self.shadow = shadow
+        self.requested_skills = requested_skills
+        if not bench.supports_geometry(shadow=shadow):
+            raise ValueError("Unsupported table height or mug dimensions for this plan")
+        if requested_skills is not None and requested_skills != commands_for((1,)):
+            raise ValueError("Unrecognized stage 1 skill sequence")
+        check_pose(initial, shadow=shadow, initial_pose=requested_skills is not None,
+                   check_support=not shadow and requested_skills is not None)
         x, y = xy
-        if not (0.265 <= x <= 0.39 and -0.255 <= y <= -0.115):
-            raise ValueError("Mug is outside the right-hand test area in pelvis coordinates")
+        if not (MUG_X[0] <= x <= MUG_X[1] and MUG_Y[0] <= y <= MUG_Y[1]):
+            raise ValueError("Mug outside right-hand test area. Rim center must be 265–390 mm forward "
+                             "and 115–255 mm to the right of the pelvis.")
         self.start = initial
+        if table_offset_mm is not None:
+            if not shadow and (not bench.prometheus_mug or requested_skills is None):
+                raise ValueError("Level-table execution requires the verified mug profile")
+            up = Rotation.from_euler("xy", initial.rpy[:2]).as_matrix()[2]
+            local_z = (table_offset_mm / 1000 - up[:2] @ xy) / up[2]
+            if not -0.100 <= local_z <= 0.060 or up[2] < 0.99:
+                raise ValueError("Level table outside the modeled pickup range")
+            bench = replace(bench, table_z_m=float(local_z))
         self.bench = bench
         self.segments = []
         self.closing = False
@@ -120,12 +228,29 @@ class MugPlan:
         for side in ("left", "right"):
             m.body(side + "_shoulder_pitch_link").pos[2] = 0.24778
         table = m.body("pelvis").pos[2] + bench.table_z_m
+        self.table_basis = np.eye(3)
+        self.table_point = np.array([x, y, table])
         self.table = m.geom("tampo").id
         m.body("mesa").pos[2] = table - m.geom_size[self.table, 2]
+        if table_offset_mm is not None:
+            # Put the upper face through the measured point under the rim.
+            # Account for pelvis tilt along the entire approach to the mug.
+            rotation = Rotation.align_vectors(up[None, :], np.array([[0., 0., 1.]]))[0]
+            self.table_basis = rotation.as_matrix()
+            m.body("mesa").quat[:] = np.roll(rotation.as_quat(), 1)
+            center = m.body("mesa").pos
+            top = center + up * m.geom_size[self.table, 2]
+            center[2] += up @ (self.table_point - top) / up[2]
         # Update constant transforms after changing the static table body.
         mj.mj_setConst(m, sim.d)
         sim.q[:] = initial.q
-        sim.q[DEX] = np.clip(initial.q[DEX], HAND_MIN, HAND_MAX)
+        from_rest = shadow and requested_skills is None and right_at_rest(initial)
+        if not from_rest:
+            sim.q[DEX] = np.clip(initial.q[DEX], HAND_MIN, HAND_MAX)
+        if shadow or requested_skills is not None:
+            lo, hi = m.jnt_range[RIGHT].T
+            if np.any((initial.q[RIGHT] < lo) | (initial.q[RIGHT] > hi)):
+                raise ValueError("Measured right arm outside model joint limits")
         self.hand_geoms = {
             i
             for i, b in enumerate(m.geom_bodyid)
@@ -135,10 +260,37 @@ class MugPlan:
         self.robot_geoms = {
             i for i, b in enumerate(m.geom_bodyid) if m.body_rootid[b] == m.body("pelvis").id
         }
+        if from_rest:
+            # Keep the measured fingers folded until the modeled arm is clear.
+            away = initial.q[RIGHT].copy()
+            away[:2] -= 0.20
+            self._shadow_transition("Move right arm clear of the body", away, initial.q[DEX])
+            self._shadow_transition("Raise right arm", START_RIGHT, initial.q[DEX])
+            self._shadow_transition("Open right hand", START_RIGHT, OPEN)
+        first_pickup = len(self.segments)
         # The simulated wrist height leaves just 3 mm under the finger mesh.
         # Shift the grasp up 10 mm and check clearance again during execution.
-        skills.pick_cup(self, xy, height=0.055, table_z=table, wrist_height=0.057)
-        if [s.kind for s in self.segments] != ["reach", "reach", "reach", "close", "lift", "hold"]:
+        # Use the same palm clearance relative to the measured wall in both modes.
+        self.close_height_mm = 57.0
+        self.height_samples = []
+        approach = dict(table_z=table, wrist_height=self.close_height_mm / 1000,
+                        diameter=bench.mug_diameter_m)
+        if requested_skills is None:
+            skills.pick_cup(self, xy, height=0.055, **approach)
+        else:
+            # The detected XY describes the rim. Follow gravity down to the
+            # mug base, then express all offsets in the tabletop frame.
+            normal = self.table_basis[:, 2]
+            base = self.table_point + bench.mug_height_m * (np.array([0., 0., 1.]) / normal[2] - normal)
+            approach.update(table_z=base[2], basis=self.table_basis)
+            for command in requested_skills:
+                if command == "reach_mug":
+                    skills.reach_cup(self, base[:2], **approach)
+                elif command == "lift_mug":
+                    skills.lift_cup(self, height=0.055, basis=self.table_basis)
+                else:
+                    raise ValueError("Unsupported pickup skill")
+        if [s.kind for s in self.segments[first_pickup:]] != ["reach", "reach", "reach", "close", "lift", "hold"]:
             raise ValueError("Unexpected mug skill sequence")
         lift = self.segments[-2]
         self.segments.append(
@@ -147,6 +299,23 @@ class MugPlan:
         self.duration = sum(s.duration for s in self.segments)
         if self.duration > 45:
             raise ValueError("Arm path exceeds the trial duration budget")
+
+    def _shadow_transition(self, label, arm, fingers):
+        if not self.shadow:
+            raise RuntimeError("Rest transitions require Shadow mode.")
+        start = self.sim.q[29:43].copy()
+        delta = np.r_[arm, fingers] - start
+        lo, hi = self.sim.m.jnt_range[29:43].T
+        samples = np.array([start + min_jerk(u) * delta for u in np.linspace(0, 1, 81)])
+        if not np.isfinite(samples).all() or np.any((samples < lo) | (samples > hi)):
+            raise ValueError("Right arm or hand outside modeled joint limits at rest")
+        for sample in samples:
+            self.sim.q[29:43] = sample
+            self.check_geometry(self.sim.q, 0.012)
+        # Peak derivative of the quintic minimum-jerk interpolation is 1.875.
+        speeds = np.repeat([0.19, 0.75], 7)
+        duration = max(1.0, 1.875 * float(np.max(np.abs(delta) / speeds)))
+        self.segments.append(Segment(label, samples, duration, "prepare"))
 
     def pose(self, side):
         return self.sim.pose(side)
@@ -163,8 +332,11 @@ class MugPlan:
             ):
                 raise ValueError("Robot self-contact in the arm model")
         for g in self.hand_geoms:
-            if mj.mj_geomDistance(m, d, g, self.table, 0.02, None) < clearance:
-                raise ValueError("Insufficient table clearance for the right hand")
+            gap = mj.mj_geomDistance(m, d, g, self.table, 0.02, None)
+            if gap < clearance:
+                link = m.body(m.geom_bodyid[g]).name
+                raise ValueError(f"Insufficient table clearance for {link}. "
+                                 f"Gap {1000 * gap:.1f} mm, required {1000 * clearance:.1f} mm.")
 
     def move(self, side, p=None, R=None, hand=None, sec=1.0, action=""):
         if side != "right":
@@ -193,6 +365,8 @@ class MugPlan:
             if hand is not None:
                 sim.q[DEX] = h0 + t * (hand - h0)
             self.check_geometry(sim.q, 0.012)
+            if kind == "close" and not samples:
+                self.planned_heights = self.hand_heights()
             samples.append(sim.q[29:43].copy())
         q = np.array(samples)
         if (
@@ -220,36 +394,52 @@ class MugPlan:
             Segment(action, np.tile(self.sim.q[29:43], (2, 1)), max(sec, 1.0), "hold")
         )
 
+    def hand_heights(self):
+        """Read FK immediately after check_geometry, before gravity replaces the arm angles."""
+        d = self.sim.d
+        normal = self.table_basis[:, 2]
+        return {name: round(float((d.body(link).xpos - self.table_point) @ normal * 1000), 2)
+                for name, link in (("wrist_mm", "right_wrist_yaw_link"),
+                                   ("index_base_mm", "right_hand_index_0_link"),
+                                   ("middle_base_mm", "right_hand_middle_0_link"))}
+
     def gravity(self, state, target):
         m, d = self.sim.m, self.sim.d
         # Same IMU convention and wrist camera payload as the WLA executor.
         m.opt.gravity[:] = Rotation.from_euler("xy", state.rpy[:2]).inv().apply([0, 0, -9.81])
         d.qpos[:43] = state.q
-        d.qpos[15:22] = self.start.q[15:22]
         d.qpos[RIGHT] = target[:7]
         d.qvel[:] = 0
         mj.mj_forward(m, d)
         tau = d.qfrc_bias.copy()
         for side in ("left", "right"):
-            body = d.body(side + "_wrist_yaw_link")
+            body = d.body(f"{side}_wrist_yaw_link")
             point = body.xpos + body.xmat.reshape(3, 3) @ [0.05, 0, 0.04]
             mj.mj_applyFT(m, d, -0.15 * m.opt.gravity, np.zeros(3), point, body.id, tau)
-        return np.concatenate((tau[ARM["left"]], tau[RIGHT]))
+        tau[20] = 0.0
+        return np.r_[tau[15:22], tau[RIGHT]]
 
 
 def run_trial(plan, bridge, guard, report):
     """Called on the bridge owner's thread. The caller latches stop in a finally block.
 
     No autonomous retries. A normal finish lowers the empty mug to its original
-    location before the bridge hold. A fault or loss of hold stops immediately.
+    location before the bridge hold. A fault or expired heartbeat stops the trial.
     """
+    if plan.shadow:
+        raise RuntimeError("A Shadow plan cannot be executed.")
+    if plan.bench.contact_kpa is None:
+        raise RuntimeError("A validated Dex3 contact threshold is required.")
     guard()
     current = bridge.read()
-    check_pose(current)
+    check_pose(current, initial_pose=plan.requested_skills is not None,
+               check_support=plan.requested_skills is not None)
     unchanged(plan.start, current)
     contact_kpa(current.pressure, current.pressure)
     current = bridge.arm()
     unchanged(plan.start, current)
+    if plan.requested_skills is not None:
+        check_pose(current, initial_pose=True, check_support=True)
     done = 0
     history = []
     reference = None
@@ -258,6 +448,7 @@ def run_trial(plan, bridge, guard, report):
     last_hand = None
     confirmation = None
     for segment in plan.segments:
+        first_sample = True
         start = time.monotonic()
         last = start
         elapsed = 0
@@ -270,6 +461,8 @@ def run_trial(plan, bridge, guard, report):
             last = now
             target = segment.at(elapsed / segment.duration)
             current = bridge.read()
+            if np.max(np.abs(current.q[15:22] - plan.start.q[15:22])) > 0.04:
+                raise RuntimeError("Left arm moved during pickup")
             if (
                 np.max(np.abs(current.q[12:15] - plan.start.q[12:15])) > 0.035
                 or np.max(np.abs(current.rpy - plan.start.rpy)) > 0.04
@@ -300,10 +493,16 @@ def run_trial(plan, bridge, guard, report):
                 if segment.kind in ("lift", "hold", "lower") and not contact:
                     raise RuntimeError("Opposing finger contact lost")
             plan.check_geometry(current.q, 0.007)
+            if segment.kind in ("close", "lift", "hold") and first_sample:
+                first_sample = False
+                sample = dict(phase=segment.kind, **plan.hand_heights(),
+                              q_rad=current.q.tolist(), contact_kpa=pads)
+                plan.height_samples.append(sample)
             gravity = plan.gravity(current, target)
             guard()
             bridge.send(target[:7], target[7:], gravity=gravity)
-            report(step=segment.label, progress=(done + elapsed) / plan.duration, contact_kpa=pads)
+            report(step=segment.label, progress=(done + elapsed) / plan.duration, contact_kpa=pads,
+                   close_heights=plan.height_samples[0] if plan.height_samples else None)
             if elapsed >= segment.duration:
                 # Allow a short settle at the endpoint, still holding the deadman.
                 if np.max(np.abs(current.q[RIGHT] - target[:7])) < 0.035:

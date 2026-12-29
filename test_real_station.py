@@ -52,11 +52,11 @@ def test_operator_lease_and_stop(offline):
     with pytest.raises(RuntimeError):
         offline.command("/api/start", "stale")
     offline.command("/api/start", "trial")
-    offline.command("/api/hold", "trial")
+    offline.command("/api/heartbeat", "trial")
     offline.guard()
-    offline.held_until = 0
+    offline.lease_until = 0
     with pytest.raises(RuntimeError):
-        offline.command("/api/hold", "trial")
+        offline.command("/api/heartbeat", "trial")
     with pytest.raises(RuntimeError):
         offline.guard()
     offline.command("/api/stop")
@@ -69,27 +69,27 @@ def test_stop_while_start_pending(offline):
     offline.execute = True
     offline.expires = real.time.monotonic() + 1
     offline.info.update(phase="ready", challenge="trial")
-    offline.bridge = SimpleNamespace(armed=False)
+    offline.bridge = SimpleNamespace(armed=False, request_stop=lambda: None)
     offline.command("/api/start", "trial")
     offline.command("/api/stop")
     offline.process()
     assert offline.info["phase"] == "stopped" and offline.finished
     with pytest.raises(RuntimeError):
         offline.command("/api/locate")
-    offline.command("/api/hold", "trial")  # late packet cannot renew a stopped trial
-    assert offline.held_until == 0
+    offline.command("/api/heartbeat", "trial")  # late packet cannot renew a stopped trial
+    assert offline.lease_until == 0
 
 
-def test_click_without_hold_never_arms(offline, monkeypatch):
+def test_click_without_heartbeat_never_arms(offline, monkeypatch):
     offline.execute = True
     offline.expires = real.time.monotonic() + 1
     offline.info.update(phase="ready", challenge="trial")
-    offline.bridge = SimpleNamespace(armed=False)
+    offline.bridge = SimpleNamespace(armed=False, request_stop=lambda: None)
     monkeypatch.setattr(offline, "recheck", lambda: pytest.fail("Motion started on click"))
     offline.command("/api/start", "trial")
     offline.process()
     assert offline.info["phase"] == "stopped"
-    assert "hold not confirmed" in offline.info["message"]
+    assert "heartbeat not confirmed" in offline.info["message"]
 
 
 def test_shadow_without_calibration_keeps_pixel_preview(tmp_path, monkeypatch):
@@ -141,3 +141,83 @@ def test_launcher_real_mode_is_opt_in():
         ["./prometheus", "gpt", "--real", "--stages", "1", "--list-stages"], text=True
     )
     assert "Offline replay" in invoke("--dashboard-demo")
+
+
+@pytest.mark.parametrize("action", ["initial", "rest", 1, 2, 3, 4, 5])
+def test_coffee_console_actions_are_simulation_only(action, tmp_path, monkeypatch):
+    import sim_dashboard
+
+    monkeypatch.setattr(real.real_config, "default_bench", lambda: None)
+    args = real.parse(["--real", "--coffee-console"])
+    app = real.Station(real.RecordedHead(), None, args, tmp_path)
+    calls = []
+
+    def run(selected, folder, cancelled, publish):
+        calls.append(selected)
+        publish(np.zeros((480, 640, 3), np.uint8), "Simulating")
+        return "Complete"
+
+    monkeypatch.setattr(sim_dashboard, "run_coffee", run)
+    app.command(f"/api/coffee/{action}")
+    for path in ("/api/initial-pose", "/api/rest-pose", "/api/start", "/api/coffee/1",
+                 "/api/coffee/6", "/api/locate", "/api/simulate/1"):
+        with pytest.raises(RuntimeError):
+            app.command(path)
+    app.process()
+    assert calls == [action] and app.coffee_frame
+    assert app.info["simulation"]["passed"] and not app.info["simulation"]["running"]
+    assert app.info["challenge"] is None and app.plan is None
+    app.command("/api/coffee/rest")
+    app.command("/api/coffee/stop")
+    assert app.sim_cancel.is_set() and not app.cancelled.is_set()
+
+
+@pytest.mark.parametrize("stage", range(1, 6))
+def test_coffee_buttons_isolate_simulation(offline, monkeypatch, stage):
+    import run
+
+    calls = []
+    key = real.SIM_METRICS[stage][0]
+
+    class Episode:
+        def __init__(self, folder, mode):
+            assert folder.parent == offline.directory and mode == "local"
+
+        def run(self, through):
+            calls.append(through)
+            return [dict(passed=True, **{key: 5.14})]
+
+    monkeypatch.setattr(run, "Episode", Episode)
+    offline.command(f"/api/simulate/{stage}")
+    assert offline.snapshot()["simulation"]["running"]
+    for path in ("/api/locate", "/api/simulate/1"):
+        with pytest.raises(RuntimeError):
+            offline.command(path)
+    offline.process()
+    status = offline.snapshot()
+    assert calls == [stage] and len(status["tasks"]) == 5
+    assert status["phase"] == "idle" and status["challenge"] is None
+    assert status["simulation"]["passed"] and "5.14" in status["simulation"]["metric"]
+    assert not status["simulation"]["running"] and offline.plan is None
+    offline.execute = True
+    with pytest.raises(RuntimeError):
+        offline.command(f"/api/simulate/{stage}")
+    assert offline.jobs.empty()
+
+
+def test_replays_require_auth_and_exact_stage():
+    replies = []
+    request = SimpleNamespace(authorized=lambda: False, path="/api/replay/1",
+                              reply=lambda *args: replies.append(args))
+    Handler.do_GET(request)
+    assert replies.pop()[0] == 403
+    request.authorized = lambda: True
+    for path in ("/api/replay/0", "/api/replay/6", "/api/replay/../report.json"):
+        request.path = path
+        Handler.do_GET(request)
+        assert replies.pop()[0] == 404
+    for stage in range(1, 6):
+        request.path = f"/api/replay/{stage}"
+        Handler.do_GET(request)
+        status, data, mime = replies.pop()
+        assert status == 200 and mime == "video/mp4" and data[4:8] == b"ftyp"

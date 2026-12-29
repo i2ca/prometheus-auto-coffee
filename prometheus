@@ -14,9 +14,18 @@ Usage: ./prometheus [command] [options]
   gpt [--video]             Use Codex and GPT-6.3 Astra for visual decisions
   head [--video]            Fixed sequence with GPT localization via head camera only
   head --real --stages 1    Web console for the physical G1 (read-only by default)
+  pickup-check              Open right-hand mug planning with live telemetry, no motion
+  pickup                    Real G1 stage 1 console with measured posture and GPT decisions
+  pickup --enable-poses     Supervised physical Jetson poses and read-only pickup planning
+  pickup --execute          Initial and rest poses plus one supervised physical pickup
+  pickup --execute --level-table  Supervised pickup with depth, IMU and independent height check
+  coffee                    Seven MuJoCo controls with live read-only Prometheus feedback
   gpt --real --stages 1     Same physical console, head camera only
   head --real --help        Calibration and supervised trial options
   head --dashboard-demo     Offline web console with a recorded image
+  head --dashboard-gpt      GPT-6.3 controls MuJoCo in the web console
+  configure [--help]        Prepare private camera and bench files in config/local
+  dex3 [--guided]           Observe right-hand pressure only, without motor commands
   locate [--only mug]       Measure head-camera targets with GPT (no manipulation)
   verify [folder]           Check the videos and logs in an episode (default demo)
   test                      Run the offline tests
@@ -36,11 +45,24 @@ if [ ! -x .venv/bin/python ]; then
     exit 1
 fi
 case "$mode" in
-  --real|--dashboard-demo) exec .venv/bin/python real.py "$mode" "$@" ;;
+  pickup)
+    exec .venv/bin/python real.py --real --pickup --port 0 --open-browser "$@"
+    ;;
+  coffee)
+    if [ "$#" -ne 0 ]; then echo 'Usage: ./prometheus coffee' >&2; exit 2; fi
+    exec .venv/bin/python real.py --real --coffee-console --port 0 --open-browser
+    ;;
+  pickup-check)
+    if [ "$#" -ne 0 ]; then echo 'Usage: ./prometheus pickup-check (read-only)' >&2; exit 2; fi
+    exec .venv/bin/python real.py --real --stages 1 --port 0 --open-browser
+    ;;
+  configure) exec .venv/bin/python setup_station.py "$@" ;;
+  dex3) exec .venv/bin/python dex3_pressure.py "$@" ;;
+  --real|--dashboard-demo|--dashboard-gpt) exec .venv/bin/python real.py "$mode" "$@" ;;
   head|gpt)
     for option in "$@"; do
         case "$option" in
-            --real|--dashboard-demo) exec .venv/bin/python real.py "$@" ;;
+            --real|--dashboard-demo|--dashboard-gpt) exec .venv/bin/python real.py "$@" ;;
         esac
     done
     ;;
