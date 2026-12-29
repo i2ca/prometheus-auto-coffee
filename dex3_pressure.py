@@ -10,11 +10,13 @@ import numpy as np
 import zmq
 
 from real_bridge import contact_kpa
+from robot_limits import limits
 
 
 def capture(host, seconds):
     """Open a fresh subscription after each prompt to exclude queued samples."""
     samples, times = [], []
+    minimum = limits.contact.channel_min_pa
     with zmq.Context.instance().socket(zmq.SUB) as sock:
         sock.linger = 0
         sock.rcvhwm = 4
@@ -38,11 +40,11 @@ def capture(host, seconds):
             p = np.asarray([pad["pressure"] for pad in msg["data"]["press_sensor_state"]], float)
             if p.shape != (9, 12) or not np.isfinite(p).all():
                 raise RuntimeError("Expected nine pads with twelve finite readings each.")
-            if samples and np.any((samples[0][:6] > 50000) != (p[:6] > 50000)):
+            if samples and np.any((samples[0][:6] > minimum) != (p[:6] > minimum)):
                 raise RuntimeError("Active finger channels changed during capture.")
             times.append(now)
             samples.append(p)
-            deadline = now + 0.20
+            deadline = now + limits.telemetry.hand_age_s
             if now - times[0] >= seconds:
                 break
     if len(samples) < seconds * 10:
@@ -53,23 +55,30 @@ def capture(host, seconds):
 def measure(host, folder, label, reference=None):
     empty = reference is None
     print(f"Recording {label}…", flush=True)
-    times, raw = capture(host, 10.55 if empty else 3.0)
+    contact = limits.contact
+    times, raw = capture(host, 10.0 + contact.baseline_window_s if empty else 3.0)
     np.savez_compressed(folder / f"{label}.npz", elapsed_s=times, pressure=raw)
     if empty:
-        # Match the pickup controller's unloaded 550 ms median.
-        if np.count_nonzero(times < 0.55) < 5:
+        # Match the pickup controller's unloaded median.
+        baseline = times < contact.baseline_window_s
+        if np.count_nonzero(baseline) < contact.baseline_samples:
             raise RuntimeError("Too few samples for an unloaded reference.")
-        reference = np.median(raw[times < 0.55], axis=0)
-        raw = raw[times >= 0.55]
-    if np.any((raw[0, :6] > 50000) != (reference[:6] > 50000)):
+        reference = np.median(raw[baseline], axis=0)
+        raw = raw[~baseline]
+    minimum = contact.channel_min_pa
+    if np.any((raw[0, :6] > minimum) != (reference[:6] > minimum)):
         raise RuntimeError("Active channels differ from the unloaded reference.")
     pads = np.stack([contact_kpa(reference, p) for p in raw])
     thumb = pads[:, :2].max(axis=1)
     fingers = pads[:, 2:6].max(axis=1)
-    result = dict(samples=len(raw), channels_per_pad=(reference > 50000).sum(axis=1).tolist(),
-                  thumb_peak=float(thumb.max()), opposing_peak=float(fingers.max()),
-                  either_peak=float(np.maximum(thumb, fingers).max()),
-                  both_floor=float(np.minimum(thumb, fingers).min()))
+    result = dict(
+        samples=len(raw),
+        channels_per_pad=(reference > minimum).sum(axis=1).tolist(),
+        thumb_peak=float(thumb.max()),
+        opposing_peak=float(fingers.max()),
+        either_peak=float(np.maximum(thumb, fingers).max()),
+        both_floor=float(np.minimum(thumb, fingers).min()),
+    )
     print(f"{label} · {len(raw)} samples · active channels per pad {result['channels_per_pad']}")
     print(f"Peak thumb {result['thumb_peak']:.4f} kPa · opposing {result['opposing_peak']:.4f} kPa")
     if not empty:
@@ -90,12 +99,12 @@ def candidate(trials):
     return value
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--robot-host", type=ipaddress.IPv4Address, default="192.168.123.164")
     parser.add_argument("--guided", action="store_true",
                         help="Three unloaded/contact pairs under an independent lab procedure")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     folder = Path("runs") / f"dex3-{time_ns()}"
     folder.mkdir(mode=0o700, parents=True)
     print(f"Read only · right Dex3 · {folder}")

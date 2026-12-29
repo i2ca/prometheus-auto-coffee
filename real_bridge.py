@@ -13,6 +13,7 @@ import zmq
 
 from real_thermal import Temperatures as Temperatures
 from real_thermal import read_temperatures
+from robot_limits import limits
 from robot_signals import (
     ARM_KD,
     ARM_KP,
@@ -21,11 +22,8 @@ from robot_signals import (
     State,
     bounded_gravity,
     bounded_targets,
+    hand_bounds,
 )
-from robot_signals import ARM_SPEED as ARM_SPEED
-from robot_signals import HAND_MAX as HAND_MAX
-from robot_signals import HAND_MIN as HAND_MIN
-from robot_signals import HAND_SPEED as HAND_SPEED
 from robot_signals import contact_kpa as contact_kpa
 from robot_signals import finite_array as _array
 
@@ -33,19 +31,33 @@ from robot_signals import finite_array as _array
 _HAND_ORDER = [0, 1, 2, 5, 6, 3, 4]  # self-inverse
 _ARM = slice(29, 36)
 _HAND = slice(36, 43)
-# 6004 broadcasts every 0.5 s. The other streams need substantially tighter checks.
-_FRESH = {6001: 0.20, 6002: 0.20, 6004: 1.25, 6007: 0.20}
-_MAX_SILENCE = 0.1
+_INPUT_PORTS = (6001, 6002, 6004, 6007)
+
+
+def __getattr__(name):
+    """Keep the bridge's historical exports tied to the active profile."""
+    if name == "ARM_SPEED":
+        return limits.motor.arm_speed_rad_s
+    if name == "HAND_SPEED":
+        return limits.motor.hand_speed_rad_s
+    if name in ("HAND_MIN", "HAND_MAX"):
+        return hand_bounds()[0 if name == "HAND_MIN" else 1]
+    raise AttributeError(name)
+
+
+def _fresh_panic(stamp):
+    # A queued status cannot make the bridge ready or confirm a latched stop.
+    return -limits.telemetry.clock_lead_s <= time() - stamp < limits.telemetry.panic_age_s
 
 
 def _state(messages, now, thermal):
-    for port, limit in _FRESH.items():
+    telemetry = limits.telemetry
+    ages = (telemetry.body_age_s, telemetry.hand_age_s, telemetry.mode_age_s, telemetry.panic_age_s)
+    for port, limit in zip(_INPUT_PORTS, ages, strict=True):
         if port not in messages or now - messages[port][0] >= limit:
             raise RuntimeError(f"Missing or stale bridge data on port {port}")
-    body, hand, mode, panic = (messages[p][1] for p in _FRESH)
-    # Unlike lowstate and handstate, the bridge's panic status includes a
-    # source timestamp. A queued old status cannot make the bridge ready.
-    if not -0.10 <= time() - panic["t"] < _FRESH[6007]:
+    body, hand, mode, panic = (messages[p][1] for p in _INPUT_PORTS)
+    if not _fresh_panic(panic["t"]):
         raise RuntimeError("Stale panic status or Jetson clock offset")
     motors = body["motor_state"]
     right = hand["motor_state"]
@@ -187,15 +199,17 @@ class Bridge:
         now = monotonic()
         state = _state(self._messages, now, self._thermal)
         if self._start is not None:
-            if now - self._last >= _MAX_SILENCE:
+            if now - self._last >= limits.bridge.command_silence_s:
                 raise RuntimeError("G1 command watchdog expired")
             if not self._panic_connected:
                 raise RuntimeError("Lost panic channel")
             if not state.ready or state.mode_machine != self._start.mode_machine:
                 raise RuntimeError(f"G1 interlock changed: {state.thermal_block or state.reason or state.mode}")
-            if np.max(np.abs(state.q[_ARM] - self._arm)) > 0.15:
-                raise RuntimeError("Right arm tracking error exceeds 0.15 rad")
-            if np.max(np.abs(state.q[15:22] - self._start.q[15:22])) > 0.04:
+            tracking = limits.bridge.right_arm_tracking_rad
+            if np.max(np.abs(state.q[_ARM] - self._arm)) > tracking:
+                raise RuntimeError(f"Right arm tracking error exceeds {tracking:g} rad")
+            left_drift = np.max(np.abs(state.q[15:22] - self._start.q[15:22]))
+            if left_drift > limits.motion.left_arm_drift_rad:
                 raise RuntimeError("Left arm moved during pickup")
         return state
 
@@ -218,7 +232,7 @@ class Bridge:
             if self._can_stop:
                 panic = _socket(self.host, 6006, zmq.PUSH)
             poller = zmq.Poller()
-            for port in _FRESH:
+            for port in _INPUT_PORTS:
                 sock = _socket(self.host, port, zmq.SUB)
                 sockets[sock] = port
                 poller.register(sock, zmq.POLLIN)
@@ -244,7 +258,7 @@ class Bridge:
                                 port == 6007
                                 and self._stopped.is_set()
                                 and msg["panico"] is True
-                                and -0.10 <= time() - msg["t"] < _FRESH[6007]
+                                and _fresh_panic(msg["t"])
                             ):
                                 self._ack.set()
                             self._lock.notify_all()
@@ -318,7 +332,10 @@ class Bridge:
             if not self.writable or self._start is not None:
                 raise RuntimeError("Read-only or already armed")
             state = self.read()
-            if not state.ready or np.max(np.abs(state.dq[12:36])) > 0.15:
+            if (
+                not state.ready
+                or np.max(np.abs(state.dq[12:36])) > limits.posture.upper_body_speed_rad_s
+            ):
                 raise RuntimeError(
                     "Need a stationary G1, loco, cool joints and a released GPIO stop"
                 )
@@ -364,7 +381,7 @@ class Bridge:
             self._trip("Stopped")
             if self._start is None:
                 return False
-        return self._ack.wait(0.45)
+        return self._ack.wait(limits.bridge.stop_ack_s)
 
     def close(self):
         if not self._closed.is_set():

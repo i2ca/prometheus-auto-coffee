@@ -10,6 +10,7 @@ import numpy as np
 from PIL import Image
 
 from real_projection import d435i_matrix
+from robot_limits import limits
 
 POSES = {
     "/api/initial-pose": ("inicial", "initial pose"),
@@ -28,7 +29,7 @@ def check_inputs(camera, bridge, *, verify_depth=False):
         raise RuntimeError(state.thermal_block)
     if not state.ready:
         raise RuntimeError("Bridge interlock active. Check Loco, stop circuit and temperature.")
-    if np.max(np.abs(state.dq[12:36])) > 0.15:
+    if np.max(np.abs(state.dq[12:36])) > limits.posture.upper_body_speed_rad_s:
         raise RuntimeError("Wait for the upper body to be stationary.")
     frame = camera.latest()
     if frame.sensor != "D435i" or not frame.depth_png:
@@ -45,7 +46,7 @@ def check_inputs(camera, bridge, *, verify_depth=False):
 
 def _request(host, method, path):
     # One direct request. No redirects, environment proxies or retries.
-    connection = http.client.HTTPConnection(host, 8095, timeout=2)
+    connection = http.client.HTTPConnection(host, 8095, timeout=limits.posture.preset_http_timeout_s)
     try:
         connection.request(method, path)
         response = connection.getresponse()
@@ -96,7 +97,7 @@ def run(station, path):
             station.event("rejected", "Jetson declined the request. " + result["msg"])
             return
         station.event("moving", "Jetson accepted the request. " + result["msg"])
-        deadline = time.monotonic() + 120
+        deadline = time.monotonic() + limits.posture.preset_timeout_s
         while time.monotonic() < deadline:
             time.sleep(0.4)
             if station.cancelled.is_set():

@@ -7,20 +7,21 @@ from time import monotonic
 import numpy as np
 
 from real_thermal import Temperatures
+from robot_limits import limits
 
-_ARM_MIN = np.array([-3.0892, -2.2515, -2.618, -1.0472, -1.97222, -1.61443, -1.61443])
-_ARM_MAX = np.array([2.6704, 1.5882, 2.618, 2.0944, 1.97222, 1.61443, 1.61443])
-ARM_SPEED = 0.25  # rad/s
-HAND_SPEED = 1.0
 ARM_KP = (80, 80, 80, 80, 40, 40, 40)
 ARM_KD = (3, 3, 3, 3, 1.5, 1.5, 1.5)
 HAND_KP = 0.5
 HAND_KD = 0.1
-# Thumb rotation fixed. Same 85% closure cap as the WLA executor.
-HAND_MIN = np.array([0, -0.92, -1.74, 0, 0, 0, 0]) * 0.85
-HAND_MAX = np.array([0, 0, 0, 1.57, 1.74, 1.57, 1.74]) * 0.85
-HAND_MAX[1] = 0.724312  # open thumb
-_TAU = np.tile([10, 10, 10, 10, 3, 3, 3], 2)
+
+
+def hand_bounds():
+    """Use the same Dex3 closing range for planning and both command adapters."""
+    motor = limits.motor
+    lo = np.asarray(motor.hand_min_rad, float) * motor.hand_closure_fraction
+    hi = np.asarray(motor.hand_max_rad, float) * motor.hand_closure_fraction
+    hi[1] = motor.hand_max_rad[1]  # The open thumb does not use the closing scale.
+    return lo, hi
 
 
 class CameraError(RuntimeError):
@@ -66,7 +67,8 @@ def contact_kpa(reference, pressure):
     """
     base = finite_array(reference, (9, 12))
     current = finite_array(pressure, (9, 12))
-    valid = (base > 50_000) & (current > 50_000)
+    minimum = limits.contact.channel_min_pa
+    valid = (base > minimum) & (current > minimum)
     if not valid[:2].any() or not valid[2:6].any():
         raise RuntimeError("Missing thumb or opposing finger pressure channels")
     return (np.maximum(current - base, 0) * valid).sum(axis=1) / 1000
@@ -105,14 +107,18 @@ class State:
 def bounded_targets(arm, hand, previous_arm, previous_hand, measured_hand, dt):
     """Apply the G1 and Dex3 limits before either adapter consumes a target."""
     arm, hand = finite_array(arm, (7,)), finite_array(hand, (7,))
-    if np.any((arm < _ARM_MIN) | (arm > _ARM_MAX)):
+    motor = limits.motor
+    if np.any((arm < motor.arm_min_rad) | (arm > motor.arm_max_rad)):
         raise RuntimeError("Arm target outside joint limits")
-    if np.any((hand < HAND_MIN) | (hand > HAND_MAX)):
+    hand_min, hand_max = hand_bounds()
+    if np.any((hand < hand_min) | (hand > hand_max)):
         raise RuntimeError("Dex3 target outside mug grip limits")
-    dt = min(dt, 0.05)
-    arm = previous_arm + np.clip(arm - previous_arm, -ARM_SPEED * dt, ARM_SPEED * dt)
-    lo = np.maximum(previous_hand - HAND_SPEED * dt, measured_hand - 0.25)
-    hi = np.minimum(previous_hand + HAND_SPEED * dt, measured_hand + 0.25)
+    dt = min(dt, motor.max_step_s)
+    arm_step = motor.arm_speed_rad_s * dt
+    hand_step = motor.hand_speed_rad_s * dt
+    arm = previous_arm + np.clip(arm - previous_arm, -arm_step, arm_step)
+    lo = np.maximum(previous_hand - hand_step, measured_hand - motor.hand_tracking_rad)
+    hi = np.minimum(previous_hand + hand_step, measured_hand + motor.hand_tracking_rad)
     if np.any(lo > hi):
         raise RuntimeError("Dex3 moved outside the target envelope")
     return arm, np.clip(hand, lo, hi)
@@ -121,6 +127,7 @@ def bounded_targets(arm, hand, previous_arm, previous_hand, measured_hand, dt):
 def bounded_gravity(gravity):
     if gravity is None:
         return np.zeros(14)
-    tau = np.clip(finite_array(gravity, (14,)), -_TAU, _TAU)
+    caps = np.tile(np.asarray(limits.motor.gravity_nm, float), 2)
+    tau = np.clip(finite_array(gravity, (14,)), -caps, caps)
     tau[5] = 0.0  # passive left wrist pitch, SDK joint 20
     return tau

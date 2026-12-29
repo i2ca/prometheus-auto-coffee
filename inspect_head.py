@@ -87,7 +87,7 @@ def evaluate(sim, camera, results):
     return errors
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
     parser.add_argument(
@@ -96,7 +96,7 @@ def main():
     parser.add_argument("--only", choices=LANDMARKS)
     for flag in ("--cup", "--kettle", "--filter-xy"):
         parser.add_argument(flag, nargs=2, type=float)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     config = {k: v for k, v in vars(args).items() if k in ("cup", "kettle", "filter_xy") and v}
     if args.image and config:
         parser.error("Scene options are only valid for simulation.")

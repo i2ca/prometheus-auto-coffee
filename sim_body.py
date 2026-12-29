@@ -12,7 +12,8 @@ from scipy.spatial.transform import Rotation
 import sim_camera
 from engine import ARM, HAND, OPEN, Sim, build, mj, xyz
 from real_motion import INITIAL_LEFT, INITIAL_RIGHT, PERIOD, BenchSetup
-from real_thermal import MAX_AGE_S, Temperatures
+from real_thermal import Temperatures
+from robot_limits import limits
 from robot_signals import ARM_KD, ARM_KP, HAND_KD, HAND_KP, State, bounded_gravity, bounded_targets
 
 # Simulation-only fixture. No values here are hardware calibrations.
@@ -143,7 +144,7 @@ class SimBody:
                 raise RuntimeError("Simulation closed")
             d = self.sim.d
             # Passive, level fixed base. Isothermal motors without a heat model.
-            thermal = Temperatures(np.full((17, 2), 25.0), monotonic() + MAX_AGE_S)
+            thermal = Temperatures(np.full((17, 2), 25.0), monotonic() + limits.thermal.max_age_s)
             return State(
                 q=d.qpos[:43].copy(),
                 dq=d.qvel[:43].copy(),
@@ -181,7 +182,10 @@ class SimBody:
             if not self.writable or self.armed:
                 raise RuntimeError("Read-only or already armed")
             state = self.read()
-            if not state.ready or np.max(np.abs(state.dq[12:36])) > 0.15:
+            if (
+                not state.ready
+                or np.max(np.abs(state.dq[12:36])) > limits.posture.upper_body_speed_rad_s
+            ):
                 raise RuntimeError("Simulation is not stationary")
             self._armed = True
             return state

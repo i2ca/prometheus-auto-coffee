@@ -13,6 +13,7 @@ except ModuleNotFoundError:
     raise SystemExit("Missing PyYAML. Install requirements.txt in .venv.") from None
 
 from cli_config import DEFAULT_FILE, SCENE, load, resolve
+from robot_limits import session_limits
 from simulators import simulator
 from task_machine import KEYS, TASKS, Blocked, plan
 
@@ -97,6 +98,14 @@ def script(name, args):
     os.execv(sys.executable, [sys.executable, name, *args])
 
 
+def station(opts, *, pickup=False, handoff=False):
+    # Stay in the process that owns the resolved settings, including during
+    # the pickup-to-observation handoff. Calibration reads these limits too.
+    import real
+
+    return real.run_station(real.parse(station_args(opts, pickup=pickup)), handoff=handoff)
+
+
 def tool(command, opts):
     real = opts["real_robot"]
     if command in ("watch", "verify") and real:
@@ -108,26 +117,29 @@ def tool(command, opts):
     elif command == "configure":
         if opts["configure"]["read-d435i"] and not real:
             raise ValueError("Reading a live camera requires --real_robot true")
-        script(
-            "setup_station.py",
-            flags(opts["configure"] | {"bench": opts["bench"], "robot-host": opts["robot-host"]}),
+        import setup_station
+
+        setup_station.main(
+            flags(opts["configure"] | {"bench": opts["bench"], "robot-host": opts["robot-host"]})
         )
     elif command == "dex3":
         if not real:
             raise ValueError("Reading physical hand pressure requires --real_robot true")
-        script("dex3_pressure.py", flags(opts["dex3"] | {"robot-host": opts["robot-host"]}))
+        import dex3_pressure
+
+        dex3_pressure.main(flags(opts["dex3"] | {"robot-host": opts["robot-host"]}))
     elif command == "locate":
         if real:
             if any(opts["locate"].values()):
                 raise ValueError("Use the live console's Locate mug control for physical I/O")
-            script("real.py", station_args(opts))
-        script(
-            "inspect_head.py", [f"runs/locate-{time_ns()}", *flags(opts["locate"] | opts["scene"])]
-        )
+            return station(opts)
+        import inspect_head
+
+        inspect_head.main([f"runs/locate-{time_ns()}", *flags(opts["locate"] | opts["scene"])])
     elif command in ("pickup", "pickup-check"):
         if opts["resume"] or opts["start-at"] not in (None, KEYS[0]):
             raise ValueError("Use the coffee workflow for task resumption")
-        script("real.py", station_args(opts, pickup=True))
+        return station(opts, pickup=True)
 
 
 def legacy(argv):
@@ -209,74 +221,76 @@ def main(argv=None):
         if args.show_config:
             print(yaml.safe_dump(opts, sort_keys=False), end="")
             return 0
-        if (
-            command in ("pickup", "pickup-check", "locate")
-            and not opts["real_robot"]
-            and opts["simulator"] != "mujoco"
-        ):
-            raise ValueError("This standalone station requires MuJoCo")
-        if opts["list-primitives"]:
-            print(
-                json.dumps(vocabulary(opts, pickup=command in ("pickup", "pickup-check")), indent=2)
-            )
-            return 0
-        explicit = any(a.split("=")[0] in ("--real_robot", "--real-robot", "--real") for a in rest)
-        if opts["real_robot"] and not explicit and not opts["list-stages"]:
-            raise ValueError("Physical access requires --real_robot true on the command line")
-        if command not in ("coffee", "local", "head", "gpt", "stages"):
-            if opts["list-stages"] and command not in ("pickup", "pickup-check"):
-                show(opts, selection(opts))
-                return 0
-            tool(command, opts)
-            return 0
-        selected = selection(opts)
-        if opts["enable-poses"] and (opts["resume"] or TASKS[0] not in selected):
-            raise ValueError(
-                "Pose preparation requires task 1 without a checkpoint. "
-                "Use pickup --enable-poses separately before a later task."
-            )
-        show(opts, selected)
-        if opts["enable-poses"]:
-            print("Pose preparation only. Restart without --enable-poses for the workflow.")
-        if opts["list-stages"] or not selected:
-            return 0
-        if opts["real_robot"] and (
-            opts["enable-poses"] or selected == TASKS[:1] and not opts["resume"]
-        ):
-            script("real.py", station_args(opts, pickup=True))
-        if not opts["real_robot"] and not opts["execute"] and not opts["open-browser"]:
-            print("Preview only. Use --execute to run the simulation.")
-            return 0
-        if opts["real_robot"] and opts["execute"] and selected[0] == TASKS[0]:
-            # The existing supervised controller owns the motion lease through
-            # task 1. Close that station before opening any observation session.
-            import real
-
-            print(
-                "Only pickup has a motor driver. Subsequent tasks require external observation.",
-                flush=True,
-            )
-            reference = real.run_station(real.parse(station_args(opts, pickup=True)), handoff=True)
-            if reference is None:
-                raise Blocked("No confirmed pickup reference. Sequence stopped.")
-            # A gap requires an independent observation of its missing result.
-            # The measured end of task 1 can only be used as a reference for task 2.
-            opts = opts | {
-                "resume": str(reference) if selected[1].number == 2 else None,
-                "start-at": selected[1].id,
-                "execute": False,
-            }
-        if opts["real_robot"]:
-            print(
-                "Read-only Prometheus station. Record observed tasks with local confirmation. "
-                "No actuator commands for tasks 2–9.",
-                flush=True,
-            )
-        from workflow import run
-
-        return run(opts)
+        with session_limits(opts["limits"]):
+            return dispatch(command, opts, rest)
     except (Blocked, ValueError, OverflowError, OSError, RuntimeError) as exc:
         parser.error(str(exc))
+
+
+def dispatch(command, opts, rest):
+    if (
+        command in ("pickup", "pickup-check", "locate")
+        and not opts["real_robot"]
+        and opts["simulator"] != "mujoco"
+    ):
+        raise ValueError("This standalone station requires MuJoCo")
+    if opts["list-primitives"]:
+        print(json.dumps(vocabulary(opts, pickup=command in ("pickup", "pickup-check")), indent=2))
+        return 0
+    explicit = any(a.split("=")[0] in ("--real_robot", "--real-robot", "--real") for a in rest)
+    if opts["real_robot"] and not explicit and not opts["list-stages"]:
+        raise ValueError("Physical access requires --real_robot true on the command line")
+    if command not in ("coffee", "local", "head", "gpt", "stages"):
+        if opts["list-stages"] and command not in ("pickup", "pickup-check"):
+            show(opts, selection(opts))
+            return 0
+        tool(command, opts)
+        return 0
+    selected = selection(opts)
+    if opts["enable-poses"] and (opts["resume"] or TASKS[0] not in selected):
+        raise ValueError(
+            "Pose preparation requires task 1 without a checkpoint. "
+            "Use pickup --enable-poses separately before a later task."
+        )
+    show(opts, selected)
+    if opts["enable-poses"]:
+        print("Pose preparation only. Restart without --enable-poses for the workflow.")
+    if opts["list-stages"] or not selected:
+        return 0
+    if opts["real_robot"] and (
+        opts["enable-poses"] or selected == TASKS[:1] and not opts["resume"]
+    ):
+        station(opts, pickup=True)
+        return 0
+    if not opts["real_robot"] and not opts["execute"] and not opts["open-browser"]:
+        print("Preview only. Use --execute to run the simulation.")
+        return 0
+    if opts["real_robot"] and opts["execute"] and selected[0] == TASKS[0]:
+        # The existing supervised controller owns the motion lease through
+        # task 1. Close that station before opening any observation session.
+        print(
+            "Only pickup has a motor driver. Subsequent tasks require external observation.",
+            flush=True,
+        )
+        reference = station(opts, pickup=True, handoff=True)
+        if reference is None:
+            raise Blocked("No confirmed pickup reference. Sequence stopped.")
+        # A gap requires an independent observation of its missing result.
+        # The measured end of task 1 can only be used as a reference for task 2.
+        opts = opts | {
+            "resume": str(reference) if selected[1].number == 2 else None,
+            "start-at": selected[1].id,
+            "execute": False,
+        }
+    if opts["real_robot"]:
+        print(
+            "Read-only Prometheus station. Record observed tasks with local confirmation. "
+            "No actuator commands for tasks 2–9.",
+            flush=True,
+        )
+    from workflow import run
+
+    return run(opts)
 
 
 if __name__ == "__main__":

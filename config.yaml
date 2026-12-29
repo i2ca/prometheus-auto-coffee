@@ -65,3 +65,178 @@ configure:
   replace: false      # Allow overwriting selected private station files.
 dex3:
   guided: false       # Collect unloaded/contact pairs with a supervised fixture.
+
+# Existing limits for supervised pickup, preset poses and physical observations.
+# Units are part of each key. Both pickup adapters use the same checks.
+# In a separate --config file, specify only the fields you want to override.
+limits:
+  posture:  # Measured pose checks before arming or moving to a preset.
+    base_tilt_rad: 0.075                       # Maximum absolute IMU roll or pitch (rad).
+    waist_rad: 0.055                           # Maximum absolute waist joint angle (rad).
+    upper_body_speed_rad_s: 0.15               # Stationary upper-body speed threshold (rad/s).
+    initial_right_rad: [0.15, 0.14, 0.14, 0.14, 0.14, 0.14, 0.14]  # Initial pose errors (rad), shoulder pitch/roll/yaw, elbow, wrist roll/pitch/yaw.
+    initial_left_rad: 0.14                     # Maximum support-arm error (rad), excluding passive joint 20.
+    initial_finger_speed_rad_s: 0.18           # Maximum right Dex3 speed in the initial pose (rad/s).
+    rest_rad: 0.14                             # Maximum error for right-arm rest recognition (rad).
+    shadow_rest_rad: 0.30                      # Shadow rest threshold for shoulder pitch/roll and elbow (rad).
+    shadow_finger_speed_rad_s: 0.15            # Maximum right Dex3 speed at rest in Shadow (rad/s).
+    recording_rad: 0.14                        # Maximum arm error for the legacy recording pose (rad).
+    hand_margin_rad: 0.10                      # Allowed initial deviation from right Dex3 joint bounds (rad).
+    finger_opening_rad: 0.25                   # Maximum absolute angle for open right Dex3 joints 2–6 (rad).
+    preset_http_timeout_s: 2.0                 # Jetson pose request and status HTTP timeout (s).
+    preset_timeout_s: 120.0                    # Time to await the Jetson preset completion report (s).
+
+  capture:  # Maximum changes after image capture or between physical reference poses.
+    waist_drift_rad: 0.008                     # Maximum change in each waist angle (rad).
+    imu_drift_rad: 0.01                        # Maximum change in IMU roll, pitch or yaw (rad).
+    upper_body_drift_rad: 0.04                 # Maximum change in arm or hand joint angles (rad).
+    leg_drift_rad: 0.025                       # Maximum change in leg joint angles (rad).
+
+  workspace:  # Right-handed pickup, relative to the pelvis.
+    mug_x_m: [0.265, 0.390]                    # Allowed mug rim center X interval, forward (m).
+    mug_y_m: [-0.255, -0.115]                  # Allowed mug rim center Y interval, left positive (m).
+    table_z_m: [-0.100, 0.020]                 # Table height range outside the measured Prometheus profile (m).
+    shadow_max_table_z_m: 0.060                # Upper table height for Shadow planning (m).
+    level_table_z_m: [-0.100, 0.060]           # Local table height at the mug after tilt correction (m).
+    min_table_normal_z: 0.99                   # Minimum vertical component of the unit table normal.
+    planned_clearance_m: 0.012                 # Minimum modeled hand, wrist and elbow clearance over the table (m).
+    measured_clearance_m: 0.007                # Minimum table clearance from the measured joints during motion (m).
+
+  motion:  # Shared pickup trajectory checks and execution.
+    pose_seconds: [0.90, 1.08]                 # Allowed durations requested by Astra for each approach pose (s).
+    duration_s: 45.0                           # Maximum total planned pickup duration (s).
+    arm_speed_rad_s: 0.19                      # Arm joint speed cap for trajectory timing (rad/s).
+    hand_speed_rad_s: 0.75                     # Dex3 joint speed cap for trajectory timing (rad/s).
+    min_shadow_transition_s: 1.0               # Minimum duration of a rest transition in Shadow (s).
+    min_hold_s: 1.0                            # Minimum duration of a steady hold (s).
+    reach_interval_fraction: 0.8               # Minimum fraction of the slowest interval during approach.
+    ik_position_error_m: 0.001                 # Maximum wrist position error after inverse kinematics (m).
+    ik_rotation_error: 0.01                    # Maximum Frobenius norm of wrist rotation matrix error.
+    segment_timeout_margin_s: 2.0              # Extra time allowed for each segment to settle (s).
+    max_step_s: 0.025                          # Maximum trajectory advance per servo cycle (s).
+    left_arm_drift_rad: 0.04                   # Maximum left arm joint drift during pickup (rad).
+    waist_drift_rad: 0.035                     # Maximum waist joint drift during pickup (rad).
+    imu_drift_rad: 0.04                        # Maximum IMU roll, pitch or yaw drift during pickup (rad).
+    leg_drift_rad: 0.08                        # Maximum leg joint drift during pickup (rad).
+    arm_settle_rad: 0.035                      # Right arm endpoint error must be below this value (rad).
+
+  contact:  # Right Dex3 baseline and opposing finger contact.
+    baseline_window_s: 0.55                    # Final part of the first approach used for the unloaded baseline (s).
+    baseline_samples: 5                        # Minimum number of distinct baseline samples.
+    baseline_hand_error_rad: 0.14              # Maximum open-hand joint tracking error at baseline (rad).
+    sustained_samples: 4                       # Minimum number of distinct opposing contact samples before lift.
+    sustained_s: 0.25                          # Minimum continuous opposing contact duration before lift (s).
+    channel_min_pa: 50000.0                   # Dex3 baseline and current taxel readings must both exceed this pressure (Pa).
+    validated_kpa: 1.922                      # Physical lift threshold (kPa). Must match both approved local calibration files.
+
+  motor:  # Final target limits applied by the physical and simulated pickup adapters.
+    arm_min_rad: [-3.0892, -2.2515, -2.618, -1.0472, -1.97222, -1.61443, -1.61443]  # Right arm minima (rad), shoulder pitch/roll/yaw, elbow, wrist roll/pitch/yaw.
+    arm_max_rad: [2.6704, 1.5882, 2.618, 2.0944, 1.97222, 1.61443, 1.61443]          # Right arm maxima (rad), same order.
+    hand_min_rad: [0, -0.92, -1.74, 0, 0, 0, 0]         # Dex3 minima before closure scaling (rad), thumb, middle, index.
+    hand_max_rad: [0, 0.724312, 0, 1.57, 1.74, 1.57, 1.74]  # Dex3 maxima (rad), open thumb at index 1 is unscaled.
+    hand_closure_fraction: 0.85               # Fraction of the closing range available to the fingers.
+    arm_speed_rad_s: 0.25                     # Maximum target change per arm joint (rad/s).
+    hand_speed_rad_s: 1.0                     # Maximum target change per Dex3 joint (rad/s).
+    max_step_s: 0.05                          # Maximum elapsed time credited to a target update (s).
+    hand_tracking_rad: 0.25                   # Maximum distance from each measured Dex3 angle (rad).
+    gravity_nm: [10, 10, 10, 10, 3, 3, 3]     # Absolute gravity compensation caps per arm (N·m). Joint 20 stays passive.
+
+  station:  # Operator authorization and camera rechecks.
+    plan_ttl_s: 30.0                  # Lifetime of a plan or preset confirmation (s).
+    preset_dispatch_s: 2.0           # Time left to dispatch a confirmed pose request (s).
+    heartbeat_lease_s: 0.5           # Maximum wait for the first and each subsequent heartbeat (s).
+    new_image_timeout_s: 0.6         # Time to receive another image when Astra requests one (s).
+    new_depth_timeout_s: 0.40        # Time to receive a changed depth image during rechecks (s).
+    rgb_depth_delta_mm: 15.0         # Allowed XY difference between RGB and depth in one capture (mm).
+    measured_height_mm: [-200, 200]  # Allowed operator input for table height minus pelvis height (mm).
+    height_agreement_mm: 4.0         # Allowed difference from the independent height measurement (mm).
+    offset_drift_mm: 4.0             # Maximum table offset change between captures (mm).
+    height_drift_mm: 4.0             # Maximum local table height change at the mug (mm).
+    depth_drift_mm: 4.0              # Maximum change of depth center between captures (mm).
+    rim_drift_mm: 4.0                # Maximum change of RGB rim center between captures (mm).
+    observation_timeout_s: 0.65      # Deadline for the pair of readings in a physical reference (s).
+    observation_gap_s: 0.10          # Minimum separation of those two readings (s).
+
+  console:  # Browser checks for the supervised station.
+    state_age_ms: 480                # Maximum age of displayed robot telemetry (ms).
+    frame_age_ms: 400                # Maximum age of the displayed camera frame (ms).
+    request_timeout_ms: 350          # Timeout for start and heartbeat HTTP requests (ms).
+
+  telemetry:  # Maximum ages of camera and Jetson messages.
+    camera_age_s: 0.5                         # Maximum head image age by capture and receipt clocks (s).
+    body_age_s: 0.20                          # Body state freshness on port 6001 (s).
+    hand_age_s: 0.20                          # Right Dex3 freshness on port 6002 (s).
+    mode_age_s: 1.25                          # Robot mode freshness on port 6004 (s).
+    panic_age_s: 0.20                         # Stop channel freshness by receipt and source timestamp on port 6007 (s).
+    clock_lead_s: 0.10                        # Allowed Jetson clock lead for camera, stop and temperature data (s).
+
+  bridge:  # Physical command monitoring and stop confirmation.
+    command_silence_s: 0.1                    # Maximum time between commands after arming (s).
+    right_arm_tracking_rad: 0.15              # Maximum deviation of any right arm joint from its sent target (rad).
+    stop_ack_s: 0.45                          # Time to wait for a fresh latched stop acknowledgment (s).
+
+  thermal:  # Application thresholds for the two G1 motor thermometers.
+    casing_warning_c: 60.0                    # Advisory casing temperature displayed in the console (°C).
+    casing_limit_c: 75.0                      # Block at or above this casing temperature (°C).
+    winding_limit_c: 90.0                     # Block at or above this winding temperature (°C).
+    average_error_c: 1.0                      # Maximum discrepancy between bridge and panel mean temperatures (°C).
+    max_age_s: 1.0                            # Freshness of the Jetson diagnostic panel sample (s).
+    panel_timeout_s: 0.5                      # HTTP timeout for a motor temperature request (s).
+
+  vision:
+    min_confidence: 75             # Minimum Astra landmark confidence (%).
+    max_observations: 3            # Maximum pickup observations before arming, including the first.
+    approach_max_age_s: 10.0       # Maximum age of the guide image before closure (s).
+    max_mount_distance_m: 1.0      # Camera mount distance from the torso origin must be below this (m).
+    max_waist_rad: [2.618, 0.52, 0.52]  # Maximum absolute yaw, roll and pitch for camera projection (rad).
+    edge_threshold: 9              # Minimum RGB contrast to exceed for a visible rim sample (8-bit levels).
+    min_support: 0.80              # Minimum visible fraction of the rim for RGB-only execution.
+    min_score: 0.60                # Minimum unitless rim score for RGB-only execution.
+    min_score_gap: 0.10            # Minimum score advantage over a rival for RGB-only execution.
+    shadow_min_support: 0.30       # Minimum visible rim fraction for Shadow and RGB-D pickup.
+    shadow_min_score: 0.20         # Minimum unitless rim score for Shadow and RGB-D pickup.
+    shadow_min_score_gap: 0.04     # Minimum score advantage over a rival for Shadow and RGB-D pickup.
+    max_seed_delta_m: 0.024        # Maximum displacement from the initial visual rim center (m).
+    rival_distance_m: 0.005        # Compare rival RGB centers farther than this from the winner (m).
+
+  mug:
+    min_height_m: 0.085            # Minimum mug height for the general execution profile (m).
+    shadow_min_height_m: 0.083     # Minimum mug height for Shadow and depth fitting (m).
+    max_height_m: 0.095            # Maximum mug height for bench and depth checks (m).
+    min_diameter_m: 0.078          # Minimum mug diameter for the general execution profile (m).
+    shadow_min_diameter_m: 0.070   # Minimum diameter for Shadow, depth fitting and pickup primitives (m).
+    max_diameter_m: 0.082          # Maximum diameter for bench, depth and primitive checks (m).
+
+  depth:
+    range_mm: [150, 2500]          # Valid D435i optical depth interval, exclusive (mm).
+    height_bands: [0.12, 0.37, 0.63, 0.88]  # Wall band edges as fractions of mug height, bottom to top.
+    seed_wall_tolerance_m: 0.025   # Initial wall sample radius tolerance around the visual seed (m).
+    max_seed_delta_m: 0.020        # Maximum depth center displacement from the visual seed (m).
+    rival_distance_m: 0.007        # Compare rival depth centers farther than this from the winner (m).
+    rival_score_ratio: 0.88        # Reject a rival scoring at least this fraction of the best score.
+    fit_tolerance_m: 0.005         # Wall sample radius tolerance before center refinement (m).
+    inlier_tolerance_m: 0.004      # Wall sample radius tolerance after center refinement (m).
+    min_samples: 48                # Minimum wall sample count at each fit and coverage check.
+    min_inlier_fraction: 0.45      # Minimum fraction of wall samples agreeing with the fit.
+    min_samples_per_band: 8        # Minimum inlier count in each vertical band.
+    min_samples_per_bin: 3         # Minimum inlier count for an occupied 10-degree bin.
+    min_occupied_bins: 7           # Minimum number of occupied angular bins.
+    min_arc_deg: 60.0              # Minimum observed wall arc between the 5th and 95th percentiles (deg).
+    max_rms_mm: 2.0                # Maximum root mean square error of wall inliers (mm).
+
+  table_fit:
+    exclude_radius_px: 70          # Exclude depth samples this close to the mug center (pixels).
+    x_range_m: [0.14, 0.68]        # Table sample range along the forward pelvis axis, exclusive (m).
+    max_abs_y_m: 0.40              # Absolute lateral distance of table samples must be below this (m).
+    z_range_m: [-0.18, 0.16]       # Table sample height range relative to the pelvis, exclusive (m).
+    min_samples: 3000              # Minimum depth sample count for tabletop fitting.
+    max_slope: 0.20                # Table slope limit for candidate and refined planes (rise/run).
+    inlier_tolerances_m: [0.012, 0.008, 0.006]  # Vertical inlier tolerances at successive fit passes (m).
+    min_inlier_fraction: 0.50      # Minimum fraction of samples supporting the plane at each pass.
+    min_ray_descent: 0.10          # Required downward component of the camera ray along the plane normal.
+    support_ring_m: [0.070, 0.155] # Radial interval for local table support around the mug, exclusive (m).
+    support_tolerance_m: 0.008     # Vertical distance tolerance from the fitted plane in the support ring (m).
+    min_support_samples: 400       # Minimum supporting depth sample count in the ring.
+    min_support_fraction: 0.45     # Minimum fraction of ring samples on the fitted plane.
+    min_support_sectors: 8         # Minimum number of supported sectors out of 16 around the mug.
+    min_up_z: 0.95                 # Minimum pelvis Z component of the IMU-derived unit up vector.

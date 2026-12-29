@@ -11,6 +11,7 @@ import numpy as np
 import zmq
 from PIL import Image
 
+from robot_limits import limits
 from robot_signals import CameraError, Frame
 
 
@@ -63,7 +64,9 @@ class RealCamera:
     the same frame at 30 Hz even after the camera stops acquiring images.
     """
 
-    def __init__(self, host, port=5555, key="head_stereo_left", max_age=0.5):
+    def __init__(self, host, port=5555, key="head_stereo_left", max_age=None):
+        if max_age is None:
+            max_age = limits.telemetry.camera_age_s
         if not math.isfinite(max_age) or max_age <= 0:
             raise ValueError("Camera max_age must be finite and positive")
         self.endpoint = f"tcp://{host}:{port}"
@@ -117,7 +120,7 @@ class RealCamera:
     def _update(self, packet):
         try:
             frame = decode_frame(packet, self.key)
-            if frame.timestamp > time.time() + 0.1:
+            if frame.timestamp > time.time() + limits.telemetry.clock_lead_s:
                 raise CameraError("Camera timestamp in the future. Synchronize both clocks.")
             if self._frame is not None:
                 if frame.timestamp == self._frame.timestamp:

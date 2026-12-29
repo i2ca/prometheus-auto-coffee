@@ -13,6 +13,7 @@ from PIL import Image
 import gpt_cli
 from prompt_loader import render_prompt
 from real_policy import _observation
+from robot_limits import limits as cfg
 
 _SCHEMA = {
     "type": "object",
@@ -52,7 +53,10 @@ class ApproachCheck:
     def check(self, *, closing):
         if self.cancelled.is_set():
             raise RuntimeError("Approach decision cancelled")
-        if self.observation and monotonic() - self.observation[0].received > 10:
+        if (
+            self.observation
+            and monotonic() - self.observation[0].received > cfg.vision.approach_max_age_s
+        ):
             raise RuntimeError("Approach observation expired. No closure.")
         if not self.done.is_set():
             if closing:

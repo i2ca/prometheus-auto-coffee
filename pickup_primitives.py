@@ -1,11 +1,11 @@
 """Narrow the shared command vocabulary to the supervised RGB-D pickup."""
 
 from primitives import Capabilities, Command, parse_batch
+from robot_limits import limits as cfg
 
 PICKUP_CAPABILITIES = Capabilities(
     ("pose", "hand", "shift", "hold"), ("right",), ("mug",), max_batch=6
 )
-POSE_SECONDS = (0.9, 1.08)
 WRIST_HEIGHT_MM = 57
 
 
@@ -16,7 +16,10 @@ def limits(diameter_m):
     station's higher wrist and 0.77 of the Dex3 closing pose. These constraints
     apply to *both* adapters. Only the unloaded pace can vary.
     """
-    if type(diameter_m) not in (float, int) or not 0.070 <= diameter_m <= 0.082:
+    if (
+        type(diameter_m) not in (float, int)
+        or not cfg.mug.shadow_min_diameter_m <= diameter_m <= cfg.mug.max_diameter_m
+    ):
         raise ValueError("Unsupported mug diameter for pickup")
     y = (80 - diameter_m * 1000) / 2 - 58
     return dict(
@@ -28,7 +31,7 @@ def limits(diameter_m):
         open_rad=[0, 0.7, 0, 0, 0, 0, 0],
         close_rad=[0, -0.616, -0.924, 1.001, 0.924, 1.001, 0.924],
         lift_mm=[0, 0, 55],
-        pose_seconds_range=list(POSE_SECONDS),
+        pose_seconds_range=list(cfg.motion.pose_seconds),
         close_seconds=0.9,
         lift_seconds=0.9,
         hold_seconds=1.0,
@@ -49,14 +52,12 @@ def check_pickup(commands, diameter_m):
     if tuple(c.op for c in commands) != ("pose", "pose", "pose", "hand", "shift", "hold"):
         raise ValueError("Unexpected pickup primitive sequence")
     profile = limits(diameter_m)
+    fastest, slowest = profile["pose_seconds_range"]
     for i, field in enumerate(("open_above_mm", "lower_beside_mm", "seat_mm")):
         args = profile[field] + profile["orientation_deg"]
         if i == 0:
             args += profile["open_rad"]
-        if (
-            commands[i].args != tuple(args)
-            or not POSE_SECONDS[0] <= commands[i].seconds <= POSE_SECONDS[1]
-        ):
+        if commands[i].args != tuple(args) or not fastest <= commands[i].seconds <= slowest:
             raise ValueError(f"Unapproved pickup pose or timing at step {i + 1}")
     for command, name, args in (
         (commands[3], "close", profile["close_rad"]),

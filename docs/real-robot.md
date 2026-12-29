@@ -12,6 +12,38 @@ The [six-command trial](../demo/primitives/pickup.json) measured **48.766 mm of 
 
 ![Offline console with the recorded simulated scene and the detected mug center](console.png)
 
+## Configure pickup limits
+
+Edit `limits` in [config.yaml](../config.yaml) or the YAML file selected by `--config`. The station reads it at launch. A separate profile can specify just one field. Omitted fields use the original built-in defaults, independently of local edits to `config.yaml`. A vector replaces the entire corresponding vector. Each YAML comment describes the check and its units.
+
+| To investigate | Groups under `limits` |
+| --- | --- |
+| Starting pose, arm and finger motion, base tilt, drift after capture | `posture`, `capture` |
+| Reachable mug area, bench height, table clearance and supported mug sizes | `workspace`, `mug` |
+| Landmark confidence, rim fit, depth coverage and tabletop estimates | `vision`, `depth`, `table_fit` |
+| Planned speeds, IK error, in-motion tracking, contact and motor targets | `motion`, `contact`, `motor` |
+| Camera and joint freshness, bridge watchdog, tracking and temperatures | `telemetry`, `bridge`, `thermal` |
+| Repeated measurements, confirmation expiry, heartbeat and browser freshness | `station`, `console` |
+
+For example, this partial profile restates two shipped values.
+
+```yaml
+limits:
+  posture:
+    base_tilt_rad: 0.075
+  station:
+    rgb_depth_delta_mm: 15.0
+```
+
+Review the effective values without starting a camera or connecting to the robot.
+
+```bash
+./prometheus pickup --real_robot true --show-config
+./prometheus pickup --config config/pickup-sim.yaml --real_robot true --show-config
+```
+
+The numerical examples below describe the shipped profile. The two pickup adapters share the controller settings. Physical I/O still requires explicit selection, measured profiles and the existing operator confirmations. The physical contact threshold in `limits.contact.validated_kpa` must match both `config/local/bench.json` and the approved right-hand record in `config/local/dex3-contact.json`. Editing YAML alone cannot validate a measurement. The simulated bench retains its own synthetic contact threshold.
+
 ## Open the console
 
 The default `./prometheus` and its `coffee` alias open the [nine-task workflow](workflow.md). Use the separate `pickup` station for supervised RGB-D calibration and trial controls. The offline dashboard below demonstrates the camera and earlier five-stage simulation controls.
@@ -206,7 +238,7 @@ Each of three pairs starts with an unloaded measurement, followed by three secon
 
 The v3 bridge publishes a single average per motor. The DGX also reads the two temperatures of each joint from 12 to 28 from the diagnostic panel. **Robot feedback** shows the highest value for each channel. The peaks may come from different motors.
 
-The console shows an amber casing warning from **60 °C**. The application blocks new physical requests at **75 °C casing** or **90 °C winding**. These are local application settings in [real_thermal.py](../real_thermal.py). The [Unitree G1 SDK](https://github.com/unitreerobotics/unitree_sdk2/blob/main/include/unitree/robot/g1/common/terminations.hpp) checks casing on channel 0 and winding on channel 1, with default overheat thresholds of 85 °C and 120 °C respectively. Those thresholds do not establish a safe operating temperature.
+The console shows an amber casing warning from **60 °C**. The application blocks new physical requests at **75 °C casing** or **90 °C winding**. These are the application defaults in `limits.thermal` in [config.yaml](../config.yaml). The [Unitree G1 SDK](https://github.com/unitreerobotics/unitree_sdk2/blob/main/include/unitree/robot/g1/common/terminations.hpp) checks casing on channel 0 and winding on channel 1, with default overheat thresholds of 85 °C and 120 °C respectively. Those thresholds do not establish a safe operating temperature.
 
 The station blocks motion when readings are missing, invalid, at least one second old, or inconsistent with the ZMQ averages. It permits at most 1 °C difference between averages and accounts for additional heat near either cutoff. The pickup watchdog checks the interlock while armed. The initial pose routine runs on the Jetson, so the DGX can only check before dispatch. Keep the physical stop within reach.
 
@@ -268,7 +300,7 @@ Use `./prometheus pickup --real_robot true` and **Locate mug**. For each Shadow 
 
 ### Pickup start tolerances
 
-Before planning, check **Robot feedback**. The initial preset allows 0.150 rad of right shoulder pitch error and 0.140 rad on each other right arm joint. The maximum absolute right finger speed at the start is 0.180 rad/s. These experimental settings are defined by `INITIAL_RIGHT_LIMITS` and `INITIAL_FINGER_SPEED` in `real_motion.py`. They do not change commanded speeds or tracking limits. The console displays the readings and saves them under `pickup_start` in each capture's `observation.json`. **Locate mug** produces a preview. Only a fresh **Ready** plan permits operator confirmation.
+Before planning, check **Robot feedback**. The initial preset allows 0.150 rad of right shoulder pitch error and 0.140 rad on each other right arm joint. The maximum absolute right finger speed at the start is 0.180 rad/s. These defaults come from `limits.posture.initial_right_rad` and `limits.posture.initial_finger_speed_rad_s` in the selected YAML profile. They do not change commanded speeds or tracking limits. The console displays the readings and saves them under `pickup_start` in each capture's `observation.json`. **Locate mug** produces a preview. Only a fresh **Ready** plan permits operator confirmation.
 
 ## Adding feedback
 

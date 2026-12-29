@@ -3,18 +3,18 @@
 import cv2
 import numpy as np
 
-MIN_SUPPORT = 0.80
-SHADOW_MIN_SUPPORT = 0.30
-SHADOW_MIN_SCORE = 0.20
-SHADOW_MIN_SCORE_GAP = 0.04
-MIN_SCORE = 0.60
-MIN_SCORE_GAP = 0.10
+from robot_limits import limits as cfg
 
 
 def supported_mug_size(height, diameter, *, shadow):
     """The smaller measured mug is supported for observation and path previews."""
-    min_height, min_diameter = (0.083, 0.070) if shadow else (0.085, 0.078)
-    return min_height <= height <= 0.095 and min_diameter <= diameter <= 0.082
+    mug = cfg.mug
+    min_height = mug.shadow_min_height_m if shadow else mug.min_height_m
+    min_diameter = mug.shadow_min_diameter_m if shadow else mug.min_diameter_m
+    return (
+        min_height <= height <= mug.max_height_m
+        and min_diameter <= diameter <= mug.max_diameter_m
+    )
 
 
 class WeakRimEdges(ValueError):
@@ -61,24 +61,28 @@ def refine(frame, seed_xy, radius, project, *, shadow=False, rgbd=False, diagnos
     # Search locally at 1 mm spacing and then refine to 0.1 mm spacing.
     coarse, _, _, candidates, scores = search(seed, np.arange(-24, 25) * 0.001)
     xy, score, edge, _, _ = search(coarse, np.arange(-12, 13) * 0.0001)
-    support = float(np.mean(edge > 9))
+    vision = cfg.vision
+    support = float(np.mean(edge > vision.edge_threshold))
     # RGB-D uses the same RGB candidate search as preview. The physical
     # station additionally requires an independent, repeated metric depth fit.
-    required = SHADOW_MIN_SUPPORT if shadow or rgbd else MIN_SUPPORT
-    required_score = SHADOW_MIN_SCORE if shadow or rgbd else MIN_SCORE
+    required = vision.shadow_min_support if shadow or rgbd else vision.min_support
+    required_score = vision.shadow_min_score if shadow or rgbd else vision.min_score
     if support < required or score < required_score:
         raise WeakRimEdges(
             f"Weak rim edges. Visible edge {support:.0%} (minimum {required:.0%}). "
             f"Fit score {score:.3f} (minimum {required_score:.2f})"
         )
-    if np.linalg.norm(xy - seed) > 0.024:
+    if np.linalg.norm(xy - seed) > vision.max_seed_delta_m:
         raise ValueError("Rim too far from the visual estimate")
     uv = np.asarray(project(xy + radial * (radius + 0.00072)))
     if not ((uv >= 0) & (uv <= np.array(frame.shape[1::-1]) - 1)).all():
         raise ValueError("Rim extends outside the image")
     # Reject repeated patterns and clutter when a distant center fits almost as well.
-    rival = scores[np.linalg.norm(candidates - xy, axis=1) > 0.005].max()
-    required_gap = SHADOW_MIN_SCORE_GAP if shadow or rgbd else MIN_SCORE_GAP
+    others = scores[np.linalg.norm(candidates - xy, axis=1) > vision.rival_distance_m]
+    if not others.size:
+        raise ValueError("No RGB center to compare. Check vision.rival_distance_m.")
+    rival = others.max()
+    required_gap = vision.shadow_min_score_gap if shadow or rgbd else vision.min_score_gap
     if diagnostics is not None:
         diagnostics.update(score=float(score), support=support, gap=float(score - rival),
                            min_gap=required_gap, min_score=required_score, shadow=shadow)
@@ -86,7 +90,7 @@ def refine(frame, seed_xy, radius, project, *, shadow=False, rgbd=False, diagnos
         raise AmbiguousRim(
             f"Ambiguous rim alignment. Visible edge {support:.0%}. "
             f"Fit score {score:.3f} (minimum {required_score:.2f}). "
-            f"Another center over 5 mm away scores {rival:.3f}. "
+            f"Another center over {1000 * vision.rival_distance_m:g} mm away scores {rival:.3f}. "
             f"Gap {score - rival:.3f} (minimum {required_gap:.2f})"
         )
     return xy, support

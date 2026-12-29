@@ -20,6 +20,7 @@ from real_projection import (
     d435i_from_urdf,
     d435i_matrix,
 )
+from robot_limits import limits
 from robot_signals import CameraError, Frame
 
 # Synthetic 640×360 pinhole with the same letterboxing and camera-frame axes
@@ -41,7 +42,6 @@ _MOUNT = d435i_from_urdf(
 )
 _R = np.asarray(_MOUNT["R_camera_tronco"])
 _T = np.asarray(_MOUNT["t_camera_tronco"])
-_MAX_AGE_S = 0.5
 
 
 def configure(xml):
@@ -71,7 +71,8 @@ def _depth_png(meters, rng):
     """Quantize each measurement to optical-axis millimeters with sub-mm noise."""
     # Synthetic repeatability model for static as well as moving scenes.
     # The standard deviation is 0.4 mm at 0.5 m, growing quadratically with range.
-    valid = (meters > 0.15) & (meters < 2.5)
+    near, far = limits.depth.range_mm
+    valid = (meters > near / 1000) & (meters < far / 1000)
     noise_mm = rng.standard_normal(meters.shape, dtype=np.float32) * 1.6 * meters**2
     depth = np.where(valid, np.rint(meters * 1000 + noise_mm), 0).astype(np.uint16)
     ok, png = cv2.imencode(".png", depth, [cv2.IMWRITE_PNG_COMPRESSION, 1])
@@ -137,7 +138,7 @@ class SimCamera:
                     )
                     # The very first pass can include shader compilation. Wait
                     # until the camera can keep a fresh frame through the next pass.
-                    if self._frame.age() <= _MAX_AGE_S / 2:
+                    if self._frame.age() <= limits.telemetry.camera_age_s / 2:
                         self._ready.set()
                     self._stop.wait(max(0.0, received + 1 / 15 - time.monotonic()))
         except Exception as exc:
@@ -150,7 +151,7 @@ class SimCamera:
             raise CameraError("Simulated camera closed")
         if self._error:
             raise CameraError(self._error)
-        if frame is None or frame.age() > _MAX_AGE_S:
+        if frame is None or frame.age() > limits.telemetry.camera_age_s:
             raise CameraError("No fresh simulated head image")
         return frame
 

@@ -10,8 +10,8 @@ from tempfile import NamedTemporaryFile
 import numpy as np
 
 from mug_depth import _depth_mm
-from real_motion import BASE_TILT_LIMIT_RAD, INITIAL_FINGER_SPEED
 from real_projection import d435i_matrix
+from robot_limits import limits
 from task_machine import KEYS, TASKS, Blocked
 
 _FORMAT = "prometheus-observation/1"
@@ -19,12 +19,12 @@ _FORMAT = "prometheus-observation/1"
 # resume comparisons. These are comparison tolerances, never motor targets.
 # Left hand slots 22:29 have no feedback in the physical bridge.
 _PARTS = {
-    "legs": (slice(0, 12), 0.025),
-    "waist": (slice(12, 15), 0.008),
-    "left_arm": (slice(15, 22), 0.04),
-    "right_arm": (slice(29, 36), 0.04),
-    "right_hand": (slice(36, 43), 0.04),
-    "imu_rpy": (slice(0, 3), 0.01),
+    "legs": (slice(0, 12), "leg_drift_rad"),
+    "waist": (slice(12, 15), "waist_drift_rad"),
+    "left_arm": (slice(15, 22), "upper_body_drift_rad"),
+    "right_arm": (slice(29, 36), "upper_body_drift_rad"),
+    "right_hand": (slice(36, 43), "upper_body_drift_rad"),
+    "imu_rpy": (slice(0, 3), "imu_drift_rad"),
 }
 
 
@@ -47,29 +47,32 @@ def _compare(previous, current):
         raise Blocked("Repeated RGB-D observation. Check the head stream and clocks.")
     if current["camera"] != previous["camera"]:
         raise Blocked("The D435i profile changed. Check the station.")
-    for key, (_, limit) in _PARTS.items():
+    for key, (_, field) in _PARTS.items():
+        limit = getattr(limits.capture, field)
         delta = np.max(np.abs(np.subtract(previous["pose_rad"][key], current["pose_rad"][key])))
         if delta > limit:
             raise Blocked(f"Measured {key} differs by {delta:.3f} rad (limit {limit:g}).")
 
 
 def _measure(frame, state):
+    telemetry = limits.telemetry
     if (
         not math.isfinite(frame.timestamp)
-        or not -0.1 <= time.time() - frame.timestamp <= 0.5
-        or not 0 <= time.monotonic() - frame.received <= 0.5
-        or not 0 <= time.monotonic() - state.hand_time < 0.2
+        or not -telemetry.clock_lead_s <= time.time() - frame.timestamp <= telemetry.camera_age_s
+        or not 0 <= time.monotonic() - frame.received <= telemetry.camera_age_s
+        or not 0 <= time.monotonic() - state.hand_time < telemetry.hand_age_s
     ):
         raise Blocked("Missing fresh camera or joint feedback.")
     k = d435i_matrix(frame)
     depth = _depth_mm(frame.depth_png)
-    if frame.rgb.dtype != np.uint8 or not np.any((depth > 150) & (depth < 2500)):
+    near, far = limits.depth.range_mm
+    if frame.rgb.dtype != np.uint8 or not np.any((depth > near) & (depth < far)):
         raise Blocked("No usable D435i RGB-D samples.")
     q, dq, imu = _vector(state.q, 43), _vector(state.dq, 43), _vector(state.rpy, 3)
     if (
-        np.max(np.abs(dq[:36])) > 0.15
-        or np.max(np.abs(dq[36:])) > INITIAL_FINGER_SPEED
-        or np.max(np.abs(imu[:2])) > BASE_TILT_LIMIT_RAD
+        np.max(np.abs(dq[:36])) > limits.posture.upper_body_speed_rad_s
+        or np.max(np.abs(dq[36:])) > limits.posture.initial_finger_speed_rad_s
+        or np.max(np.abs(imu[:2])) > limits.posture.base_tilt_rad
     ):
         raise Blocked("The measured pose is moving or the base is tilted.")
     if type(state.panic) is not bool or not (state.panic or state.gpio_ok is True):
@@ -89,7 +92,7 @@ def _measure(frame, state):
 def _observe(robot, *, latched=False):
     """Require two fresh RGB-D and Dex3 samples after the operator's click."""
     after = time.monotonic()
-    deadline = after + 0.65
+    deadline = after + limits.station.observation_timeout_s
     first = None
     while time.monotonic() < deadline:
         try:
@@ -101,7 +104,7 @@ def _observe(robot, *, latched=False):
                 current = _measure(frame, state)
                 if first is None:
                     first = current
-                    after = time.monotonic() + 0.10
+                    after = time.monotonic() + limits.station.observation_gap_s
                 else:
                     if current["stop_latched"] != first["stop_latched"]:
                         raise Blocked("Stop status changed during observation.")
@@ -165,7 +168,7 @@ def _read_reference(path, robot):
         stamp = sample["camera_time"]
         if (
             type(stamp) not in (int, float)
-            or not 0 < stamp <= time.time() + 0.1
+            or not 0 < stamp <= time.time() + limits.telemetry.clock_lead_s
             or type(sample["stop_latched"]) is not bool
             or sample["pose_rad"].keys() != _PARTS.keys()
             or any(len(bytes.fromhex(sample[k])) != 32 for k in ("camera", "depth"))

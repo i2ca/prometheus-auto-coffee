@@ -9,8 +9,7 @@ import gpt_cli
 from pickup_primitives import PICKUP_CAPABILITIES, limits, parse_pickup
 from primitives import Command, batch_schema, describe
 from prompt_loader import render_prompt
-
-MAX_OBSERVATIONS = 3
+from robot_limits import limits as cfg
 
 
 class Reobserve(Exception):
@@ -51,7 +50,12 @@ def _observation(state, target):
     xyz = _vector(target.get("xyz_m"), 3)
     uv = _vector(target.get("uv"), 2)
     support, confidence = _vector([target.get("support"), target.get("confidence")], 2)
-    if not (0 <= uv[0] < 640 and 0 <= uv[1] < 480 and 0 < support <= 1 and 0.75 <= confidence <= 1):
+    if not (
+        0 <= uv[0] < 640
+        and 0 <= uv[1] < 480
+        and 0 < support <= 1
+        and cfg.vision.min_confidence / 100 <= confidence <= 1
+    ):
         raise ValueError("Invalid mug observation")
     data = {
         "imu_rpy_rad": _vector(state.rpy, 3),
@@ -69,9 +73,10 @@ def _observation(state, target):
         pressure = np.asarray(state.pressure)
         if pressure.shape != (9, 12) or not np.isfinite(pressure).all():
             raise ValueError("Invalid pressure observation")
+        populated = (pad[pad > cfg.contact.channel_min_pa] for pad in pressure)
         data["right_dex3"]["pad_mean_absolute_kpa"] = [
-            round(float(pad[pad > 50000].mean() / 1000), 3) if (pad > 50000).any() else None
-            for pad in pressure
+            round(float(channels.mean() / 1000), 3) if channels.size else None
+            for channels in populated
         ]
     if "depth_xy_m" in target:
         data["depth_wall_xy_m"] = _vector(target["depth_xy_m"], 2)
@@ -90,7 +95,7 @@ def request_pickup(
         raise ValueError("Pickup proposal cancelled")
     data = _observation(state, target)
     data["observation"] = observation
-    data["observations_remaining"] = MAX_OBSERVATIONS - observation
+    data["observations_remaining"] = cfg.vision.max_observations - observation
     data["primitives"] = describe(PICKUP_CAPABILITIES)
     data["pickup_limits"] = limits(diameter_m)
     prompt = render_prompt("plan_mug_pickup", observation_json=json.dumps(data, allow_nan=False))
@@ -105,7 +110,7 @@ def request_pickup(
     if reply == {"decision": "stop", "commands": []}:
         raise ValueError("GPT requested a stop. Review the mug and workspace.")
     if reply == {"decision": "observe_again", "commands": []}:
-        if observation >= MAX_OBSERVATIONS:
+        if observation >= cfg.vision.max_observations:
             raise ValueError("Astra requested another image after the observation limit. No plan.")
         raise Reobserve()
     if (

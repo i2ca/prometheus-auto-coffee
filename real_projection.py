@@ -17,6 +17,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from head_vision import Camera
+from robot_limits import limits
 
 WIDTH, HEIGHT = 640, 480
 PADDING = (HEIGHT - round(376 * WIDTH / 672)) // 2
@@ -141,7 +142,7 @@ def _mount(data, sensor):
         or not np.isfinite(r_ct).all()
         or not np.allclose(r_ct.T @ r_ct, np.eye(3), atol=1e-6)
         or not np.isclose(np.linalg.det(r_ct), 1)
-        or not 0 < np.linalg.norm(t_ct) < 1
+        or not 0 < np.linalg.norm(t_ct) < limits.vision.max_mount_distance_m
     ):
         raise ValueError(f"Invalid {sensor} camera-to-torso calibration")
     return r_ct, t_ct
@@ -151,7 +152,7 @@ def _camera_pose(q, r_ct, t_ct):
     # WLA g1_body29_hand14.urdf and servo_er1.torso_na_pelvis use the torso
     # after waist pitch. This origin differs from the MuJoCo torso origin.
     q = np.asarray(q, dtype=float)
-    if q.ndim != 1 or q.size < 15 or not np.all(np.abs(q[12:15]) <= [2.618, 0.52, 0.52]):
+    if q.ndim != 1 or q.size < 15 or not np.all(np.abs(q[12:15]) <= limits.vision.max_waist_rad):
         raise ValueError("Invalid measured waist angles")
     yaw = Rotation.from_euler("z", q[12]).as_matrix()
     torso = Rotation.from_euler("ZXY", q[12:15]).as_matrix()

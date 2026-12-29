@@ -456,6 +456,8 @@ function updateReview(data) {
 
 function updateTask(data) {
   const [mode, tone, source] = modes[data.mode];
+  const limits = data.control_limits;
+  [measuredTable.min, measuredTable.max] = limits.measured_height_mm;
   const pose = data.mode === "pose";
   const pickup = data.pickup;
   const simulated = simPickup(data);
@@ -483,14 +485,14 @@ function updateTask(data) {
     show("mode", mode, tone);
   }
   show("source", pickup ? "Locate sends one " + (simulated ? "simulated" : "real") +
-    " head image to GPT-6.3 Astra. Planning sends a fresh image for localization and again with rim coordinates, joint, IMU and pressure data. Astra can request up to two more observations." : source);
+    " head image to GPT-6.3 Astra. Planning sends a fresh image for localization and again with rim coordinates, joint, IMU and pressure data. The limit is " + limits.max_observations + (limits.max_observations === 1 ? " observation." : " observations.") : source);
   el("plan-pickup").hidden = el("pickup-status").hidden = !pickup;
   if (pickup) {
     const issues = [...(data.bridge.start_issues || []), ...(data.planning_issues || [])];
     if (!data.bridge.ok) issues.unshift(simulated ? "Waiting for simulation feedback" : "Waiting for robot feedback");
     if (!data.camera.ok) issues.unshift("Waiting for a live head image");
     el("pickup-status").hidden = data.phase === "moving" || trialEnded.includes(data.phase);
-    const observation = data.observation_count > 1 ? "Observation " + data.observation_count + " of 3 · " : "";
+    const observation = data.observation_count > 1 ? "Observation " + data.observation_count + " of " + limits.max_observations + " · " : "";
     show("pickup-status", observation + (issues.length ? "Planning unavailable. " + issues.join(" · ") :
       data.skills ? "Astra · " + data.skills.join(" → ") :
       "Planning sends no motor commands."),
@@ -597,13 +599,13 @@ function drawFrame(bitmap) {
   context.restore();
 }
 
-const currentState = () => now() - stateAt < 480;
-const live = () => currentState() && state.camera.ok && now() - frameAt < 400 && !document.hidden;
+const currentState = () => !!state && now() - stateAt < state.control_limits.state_age_ms;
+const live = () => currentState() && state.camera.ok && now() - frameAt < state.control_limits.frame_age_ms && !document.hidden;
 const healthy = () => live() && state.mode === "execute" && state.bridge.ok &&
   state.bridge.ready && state.bridge.panic === false && document.hasFocus();
 const measuredTable = el("table-measured");
 const heightMatches = () => !state?.level_table ||
-  Math.abs(measuredTable.valueAsNumber - state?.target?.table_offset_mm) <= 4;
+  Math.abs(measuredTable.valueAsNumber - state?.target?.table_offset_mm) <= state.control_limits.height_agreement_mm;
 const ready = () => !locating && healthy() && heightMatches() && state.phase === "ready" &&
   state.challenge && state.challenge !== usedChallenge && !state.pickup_blocks?.length;
 const poseToken = data => data?.pickup ? data.pose_challenge : data?.challenge;
@@ -688,13 +690,14 @@ function refresh() {
   measuredTable.disabled = !connected || !!active || trialEnded.includes(state?.phase);
   if (state?.level_table && state.mode === "execute") {
     const z = state.target?.table_offset_mm;
+    const tolerance = state.control_limits.height_agreement_mm;
     const delta = Math.abs(measuredTable.valueAsNumber - z);
     const guidance = simPickup(state) ? "Enter the simulated bench height relative to the pelvis (+58 mm in the default scene). " :
       "Measure both heights from the floor in the initial pose. Enter their vertical difference independently of the local Z estimate. ";
     show("table-match", guidance +
          (Number.isFinite(z) ? "Estimated vertical difference " + z.toFixed(1) +
-           " mm. " + (Number.isFinite(delta) ? "Discrepancy " + delta.toFixed(1) + " mm (limit 4 mm)." :
-           "Agreement within 4 mm required.") :
+           " mm. " + (Number.isFinite(delta) ? "Discrepancy " + delta.toFixed(1) + " mm (limit " + tolerance + " mm)." :
+           "Agreement within " + tolerance + " mm required.") :
            "Positive when the table is higher."), heightMatches() ? "" : "warn");
   }
   confirmBox.disabled = !ready() || !!active;
@@ -743,11 +746,11 @@ button.addEventListener("click", async () => {
   try {
     const payload = {challenge: session.challenge};
     if (state.level_table) payload.measured_mm = measuredTable.valueAsNumber;
-    await api("start", payload, 350);
+    await api("start", payload, state.control_limits.request_timeout_ms);
     if (active !== session) return;
     const beat = () => {
       if (!healthy()) return stopMotion();
-      api("heartbeat", {challenge: session.challenge}, 350).catch(fail);
+      api("heartbeat", {challenge: session.challenge}, state.control_limits.request_timeout_ms).catch(fail);
     };
     session.timer = setInterval(beat, 100);
     beat();

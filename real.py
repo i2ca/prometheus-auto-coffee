@@ -25,9 +25,6 @@ from gpt_cli import dump
 from mug_depth import depth_rim, estimate_table, level_rim
 from pickup_review import PickupReview
 from real_motion import (
-    BASE_TILT_LIMIT_RAD,
-    MUG_X,
-    MUG_Y,
     MotionTrace,
     MugPlan,
     check_pose,
@@ -38,17 +35,14 @@ from real_motion import (
     start_pose_issues,
     unchanged,
 )
-from real_thermal import CASING_LIMIT_C, CASING_WARNING_C, WINDING_LIMIT_C
-from rim_fit import MIN_SUPPORT, AmbiguousRim, WeakRimEdges, refine
+from rim_fit import AmbiguousRim, WeakRimEdges, refine
 from robot_io import configure_robot, open_robot
+from robot_limits import limits
 from robot_signals import Frame, contact_kpa
 from stages import ALL_STAGES, STAGES
 from station import Console
 
 DEMO = Path(__file__).resolve().parent / "demo/head"
-LEASE_S = 0.5
-PLAN_TTL = 30.0
-RGB_DEPTH_LIMIT_MM = 15.0  # D435i XY agreement within one capture.
 SIMULATIONS = {f"/api/simulate/{n}": n for n in ALL_STAGES}
 GPT_SIMULATIONS = {f"/api/simulate-gpt/{n}": n for n in ALL_STAGES}
 COFFEE_ACTIONS = {f"/api/coffee/{key}": key for key in ("initial", "rest", *ALL_STAGES)}
@@ -85,8 +79,8 @@ class RecordedHead:
 
 def mug_guide(setup, camera):
     """Project the planner's XY bounds at rim height, independent of detection."""
-    x0, x1 = MUG_X
-    y0, y1 = MUG_Y
+    x0, x1 = limits.workspace.mug_x_m
+    y0, y1 = limits.workspace.mug_y_m
     corners = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]])
     edge = np.linspace(corners, np.roll(corners, -1, axis=0), 12, endpoint=False, axis=1)
     pixels = camera.project(edge.reshape(-1, 2), setup.table_z_m + setup.mug_height_m)
@@ -106,16 +100,18 @@ def project_mug(frame, uv, setup, camera, *, shadow=False, depth=None, diagnosti
         if depth is None:
             raise ValueError("Pickup requires a successful depth fit")
         gap_mm = float(np.linalg.norm(xy - depth["xyz_m"][:2])) * 1000
-        if not np.isfinite(gap_mm) or gap_mm > RGB_DEPTH_LIMIT_MM:
+        if not np.isfinite(gap_mm) or gap_mm > limits.station.rgb_depth_delta_mm:
             raise ValueError(f"RGB and depth centers disagree by {gap_mm:.1f} mm. No motion.")
     return xy, camera.project(xy, z), support
 
 
 def check_height(target, measured_mm):
     offset = target.get("table_offset_mm")
-    if (type(measured_mm) not in (float, int) or not -200 <= measured_mm <= 200
-            or offset is None or not np.isfinite(offset) or abs(offset - measured_mm) > 4):
-        raise RuntimeError("Independent tabletop minus pelvis height must agree within 4 mm.")
+    low, high = limits.station.measured_height_mm
+    tolerance = limits.station.height_agreement_mm
+    if (type(measured_mm) not in (float, int) or not low <= measured_mm <= high
+            or offset is None or not np.isfinite(offset) or abs(offset - measured_mm) > tolerance):
+        raise RuntimeError(f"Independent tabletop minus pelvis height must agree within {tolerance:g} mm.")
 
 
 class Station:
@@ -173,6 +169,12 @@ class Station:
             review_enabled=args.review,
             guide_enabled=args.guide,
             observation_count=0,
+            control_limits=dict(
+                **vars(limits.console),
+                max_observations=limits.vision.max_observations,
+                measured_height_mm=limits.station.measured_height_mm,
+                height_agreement_mm=limits.station.height_agreement_mm,
+            ),
             tasks=[title for _, title in STAGES],
             coffee_console=args.coffee_console,
             pickup=args.pickup,
@@ -241,11 +243,14 @@ class Station:
                 bridge["right_at_rest"] = right_at_rest(s)
             if "start_issues" in bridge:
                 bridge["base_tilt"] = dict(peak=float(np.max(np.abs(s.rpy[:2]))),
-                                           limit=BASE_TILT_LIMIT_RAD)
+                                           limit=limits.posture.base_tilt_rad)
             if s.thermal is not None:
                 casing, winding = s.thermal.pairs.max(axis=0)
-                bridge["casing"] = dict(peak=float(casing), limit=CASING_LIMIT_C, warning=CASING_WARNING_C)
-                bridge["winding"] = dict(peak=float(winding), limit=WINDING_LIMIT_C)
+                bridge["casing"] = dict(
+                    peak=float(casing), limit=limits.thermal.casing_limit_c,
+                    warning=limits.thermal.casing_warning_c,
+                )
+                bridge["winding"] = dict(peak=float(winding), limit=limits.thermal.winding_limit_c)
         except RuntimeError as exc:
             bridge = dict(
                 ok=False, ready=False, mode=None, panic=None, reason=str(exc), temperature=None
@@ -300,7 +305,7 @@ class Station:
                     else:
                         if self.pose_challenge is None or time.monotonic() >= self.pose_until:
                             self.pose_challenge = secrets.token_urlsafe(32)
-                            self.pose_until = time.monotonic() + PLAN_TTL
+                            self.pose_until = time.monotonic() + limits.station.plan_ttl_s
                 else:
                     pose_block = "Finish the current operation first."
                 if pose_block:
@@ -314,7 +319,7 @@ class Station:
                 else:
                     if not self.info["challenge"] or time.monotonic() >= self.expires:
                         self.info["challenge"] = secrets.token_urlsafe(32)
-                        self.expires = time.monotonic() + PLAN_TTL
+                        self.expires = time.monotonic() + limits.station.plan_ttl_s
             data = dict(self.info, camera=camera, bridge=bridge, planning_issues=issues, pickup_notes=notes,
                         pose_block=pose_block, pose_challenge=self.pose_challenge, pickup_blocks=pickup_blocks)
             if self.reference_frame is not None:
@@ -373,7 +378,7 @@ class Station:
                     self._check_pose_request(path)
                     self._invalidate_pickup()
                     self.info.update(phase="checking", message="Checking the Jetson panel…")
-                    self.expires = min(self.pose_until, now + 2.0)
+                    self.expires = min(self.pose_until, now + limits.station.preset_dispatch_s)
                     self.jobs.put(path)
                     return
                 if path not in ("/api/locate", "/api/plan-pickup", "/api/start", "/api/heartbeat"):
@@ -390,7 +395,7 @@ class Station:
                 self.presets.check_inputs(self.camera, self.bridge)
                 self.reference_frame = None
                 self.info.update(phase="checking", challenge=None, message="Checking the Jetson panel…")
-                self.expires = min(self.expires, now + 2.0)
+                self.expires = min(self.expires, now + limits.station.preset_dispatch_s)
                 self.jobs.put(path)
                 return
             sim_busy = (self.info["simulation"] or {}).get("running")
@@ -489,18 +494,18 @@ class Station:
                 if self.pickup:
                     self._check_pickup_plan()
                 self.heartbeat_received.clear()
-                self.lease_until = now + LEASE_S
+                self.lease_until = now + limits.station.heartbeat_lease_s
                 self.info["phase"] = "moving"
                 self.jobs.put("move")
             elif path == "/api/heartbeat" and phase == "moving" and now < self.lease_until:
-                self.lease_until = now + LEASE_S
+                self.lease_until = now + limits.station.heartbeat_lease_s
                 self.heartbeat_received.set()
             else:
                 raise RuntimeError("Control lease expired or invalid action")
 
     def plan_pickup(self):
         """The model can request another observation only while the body is idle."""
-        for count in range(1, real_policy.MAX_OBSERVATIONS + 1):
+        for count in range(1, limits.vision.max_observations + 1):
             if self.cancelled.is_set():
                 raise RuntimeError("Planning cancelled")
             self.update(observation_count=count)
@@ -510,7 +515,7 @@ class Station:
                 previous = self.reference_frame
                 self.event("locating", "Astra requested a new observation.", target=None,
                            depth_check=None, challenge=None)
-                deadline = time.monotonic() + 0.6
+                deadline = time.monotonic() + limits.station.new_image_timeout_s
                 while self.camera.latest().timestamp <= previous.timestamp:
                     if self.cancelled.wait(0.01) or time.monotonic() >= deadline:
                         raise RuntimeError("No new head image. Planning cancelled.")
@@ -568,7 +573,7 @@ class Station:
             if start is not None:
                 observation.update(waist_rad=start.q[12:15].tolist(),
                                    imu_rpy_rad=start.rpy.tolist(),
-                                   base_tilt_limit_rad=BASE_TILT_LIMIT_RAD,
+                                   base_tilt_limit_rad=limits.posture.base_tilt_rad,
                                    right_pose=right_pose(start),
                                    pickup_start=pickup_start_readings(start),
                                    start_issues=start_pose_issues(start, initial_pose=True, check_support=self.execute),
@@ -595,7 +600,7 @@ class Station:
         cam = self.robot.projector(start.q, frame)
         depth = None
         if self.pickup and frame.sensor == "D435i":
-            diagnostic = dict(limit_mm=RGB_DEPTH_LIMIT_MM)
+            diagnostic = dict(limit_mm=limits.station.rgb_depth_delta_mm)
             if self.level_table:
                 diagnostic["configured_mm"] = 1000 * setup.table_z_m
                 try:
@@ -664,16 +669,16 @@ class Station:
             comparison = dict(diagnostic, delta_mm=gap_mm)
             self.update(depth_check=comparison)
             dump(folder / "depth-check.json", comparison)
-            if gap_mm > RGB_DEPTH_LIMIT_MM:
+            if gap_mm > limits.station.rgb_depth_delta_mm:
                 self.event("preview", f"Depth and RGB centers differ by {gap_mm:.1f} mm "
-                           f"(limit {RGB_DEPTH_LIMIT_MM:g} mm). Check calibration. No path.")
+                           f"(limit {limits.station.rgb_depth_delta_mm:g} mm). Check calibration. No path.")
                 return
         if self.pickup and not plan_pickup:
             self.event("preview", "Rim estimated. Plan pickup will capture a fresh image at the measured initial pose.")
             return
-        if self.execute and depth is None and support < MIN_SUPPORT:
+        if self.execute and depth is None and support < limits.vision.min_support:
             self.event("preview", f"Estimated rim position only. {support:.0%} edge visibility "
-                       f"is below the {MIN_SUPPORT:.0%} required for planning.")
+                       f"is below the {limits.vision.min_support:.0%} required for planning.")
             return
         if setup.contact_kpa is None and (self.execute or setup.shadow_contact_kpa is None):
             self.event("preview", "Rim coordinates only. Validate the Dex3 contact threshold before planning.")
@@ -684,7 +689,9 @@ class Station:
         requested = None
         if plan_pickup:
             check_pose(current, initial_pose=True, check_support=self.execute)
-            if not (MUG_X[0] <= xy[0] <= MUG_X[1] and MUG_Y[0] <= xy[1] <= MUG_Y[1]):
+            x0, x1 = limits.workspace.mug_x_m
+            y0, y1 = limits.workspace.mug_y_m
+            if not (x0 <= xy[0] <= x1 and y0 <= xy[1] <= y1):
                 raise ValueError("Rim center outside right-hand test area. Check placement inside the yellow outline.")
             if getattr(cam, "nominal_mount", False):
                 raise ValueError("Pickup needs the measured camera mount.")
@@ -749,7 +756,7 @@ class Station:
             self.approach = ApproachCheck(folder, target)
         if self.review_enabled:
             self.review = PickupReview(folder, frame, start)
-        self.expires = time.monotonic() + PLAN_TTL
+        self.expires = time.monotonic() + limits.station.plan_ttl_s
         self.event(
             "ready",
             "Check the empty mug and clear workspace. Request a 55 mm lift. The stop may reduce grip.",
@@ -767,7 +774,7 @@ class Station:
         frame = self.camera.latest()
         if self.execute and self.pickup:
             # The publisher can reuse a raw depth image under a new RGB stamp.
-            deadline = time.monotonic() + 0.40
+            deadline = time.monotonic() + limits.station.new_depth_timeout_s
             while not frame.depth_png or frame.depth_png == self.last_depth:
                 if time.monotonic() >= deadline or self.cancelled.wait(0.01):
                     raise RuntimeError("No updated D435i depth image. No motion.")
@@ -781,6 +788,7 @@ class Station:
         camera = self.robot.projector(current.q, frame)
         depth = None
         setup = self.bench
+        checks = limits.station
         if self.level_table and frame.sensor == "D435i":
             surface = estimate_table(frame, camera, target["uv"], setup.mug_height_m, current.rpy)
             setup = replace(setup, table_z_m=surface["z_m"])
@@ -788,29 +796,29 @@ class Station:
                 depth = depth_rim(frame, camera, setup, target["uv"])
                 self.last_depth = frame.depth_png
             offset = 1000 * (np.dot(surface["up"], camera.position) + surface["distance_m"])
-            if abs(offset - target["table_offset_mm"]) > 4:
+            if abs(offset - target["table_offset_mm"]) > checks.offset_drift_mm:
                 raise RuntimeError("Table offset changed. Locate again.")
             if self.execute and self.finished:
                 check_height(dict(table_offset_mm=offset), self.measured_mm)
         elif self.execute and self.pickup:
             depth = depth_rim(frame, camera, self.bench, target["uv"])
-            if np.linalg.norm(np.asarray(depth["xyz_m"][:2]) - target["depth_xy_m"]) > 0.004:
-                raise RuntimeError("Depth center changed by over 4 mm. No motion.")
+            if np.linalg.norm(np.asarray(depth["xyz_m"][:2]) - target["depth_xy_m"]) > checks.depth_drift_mm / 1000:
+                raise RuntimeError(f"Depth center changed by over {checks.depth_drift_mm:g} mm. No motion.")
             self.last_depth = frame.depth_png
         xy, center, _ = project_mug(frame, target["uv"], setup, camera,
                                shadow=not self.execute, depth=depth)
         if self.level_table and frame.sensor == "D435i":
             rim, local_z = level_rim(surface, camera, center, setup.mug_height_m)
-            if abs(local_z - target["table_z_m"]) > 0.004:
-                raise RuntimeError("Table height changed by over 4 mm. Locate again.")
+            if abs(local_z - target["table_z_m"]) > checks.height_drift_mm / 1000:
+                raise RuntimeError(f"Table height changed by over {checks.height_drift_mm:g} mm. Locate again.")
             xy = rim[:2]
             if depth:
                 wall_uv = camera.project(depth["xyz_m"][:2], depth["xyz_m"][2])
                 wall, _ = level_rim(surface, camera, wall_uv, setup.mug_height_m)
-                if (np.linalg.norm(wall[:2] - target["depth_xy_m"]) > 0.004 or
-                        np.linalg.norm(wall[:2] - xy) * 1000 > RGB_DEPTH_LIMIT_MM):
+                if (np.linalg.norm(wall[:2] - target["depth_xy_m"]) > checks.depth_drift_mm / 1000 or
+                        np.linalg.norm(wall[:2] - xy) * 1000 > checks.rgb_depth_delta_mm):
                     raise RuntimeError("Depth center inconsistent. Locate again.")
-        if np.linalg.norm(xy - target["xy_m"]) > 0.004:
+        if np.linalg.norm(xy - target["xy_m"]) > checks.rim_drift_mm / 1000:
             raise RuntimeError("Mug moved or rim estimate changed. Locate again.")
         return current
 
@@ -831,7 +839,7 @@ class Station:
             self.guard()
             if self.pickup:
                 self._check_pickup_plan()
-            if not self.heartbeat_received.wait(LEASE_S):
+            if not self.heartbeat_received.wait(limits.station.heartbeat_lease_s):
                 raise RuntimeError("Dashboard heartbeat not confirmed. No motion started.")
             self.guard()
             self.recheck()
@@ -1167,4 +1175,9 @@ def run_station(args, *, handoff=False):
 
 
 if __name__ == "__main__":
-    run_station(parse())
+    # Legacy station shortcuts launch this file directly, outside launcher.dispatch.
+    from cli_config import DEFAULT_FILE, load
+    from robot_limits import session_limits
+
+    with session_limits(load(DEFAULT_FILE)["limits"]):
+        run_station(parse())

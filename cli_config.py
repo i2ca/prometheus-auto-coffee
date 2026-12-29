@@ -7,6 +7,7 @@ from pathlib import Path
 import yaml
 
 from primitives import REGISTRY
+from robot_limits import RobotLimits, as_profile, resolve_limits
 from simulators import simulator
 from task_machine import KEYS, task_id
 
@@ -44,7 +45,7 @@ SECTIONS = {
     "configure": {"zed": None, "read-d435i": False, "d435i-urdf": None, "replace": False},
     "dex3": {"guided": False},
 }
-DEFAULTS = GLOBAL | SECTIONS
+DEFAULTS = GLOBAL | SECTIONS | {"limits": as_profile(RobotLimits())}
 PAIRS = (*SCENE, "serve-xy")
 
 
@@ -116,7 +117,9 @@ def validate(data, schema=DEFAULTS, prefix=""):
     for key, value in data.items():
         if key not in schema:
             raise ValueError(f"Unknown option {prefix}{key}. See config.yaml for valid settings.")
-        if isinstance(schema[key], dict):
+        if key == "limits" and not prefix:
+            data[key] = as_profile(resolve_limits(value))
+        elif isinstance(schema[key], dict):
             validate(value, schema[key], key + ".")
         else:
             try:
@@ -131,7 +134,7 @@ def load(path):
         validate(data)
     except (OSError, ValueError, OverflowError, yaml.YAMLError) as exc:
         raise ValueError(f"{path}: {exc}") from exc
-    result = GLOBAL | data
+    result = GLOBAL | {"limits": as_profile(RobotLimits())} | data
     for name, fields in SECTIONS.items():
         defaults = dict.fromkeys(KEYS, False) if name == "tasks" and name in data else fields
         result[name] = defaults | data.get(name, {})

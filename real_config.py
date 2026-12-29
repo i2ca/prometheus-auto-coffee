@@ -5,6 +5,7 @@ from pathlib import Path
 
 import real_projection as projection
 from real_motion import BENCH_FIELDS, BenchSetup
+from robot_limits import limits
 
 LOCAL_CONFIG = Path(__file__).resolve().parent / "config" / "local"
 
@@ -37,7 +38,7 @@ def trial_bench():
     if (not isinstance(hand, dict) or not bench.prometheus_mug
             or hand.get("validated_for_lifting") is not True
             or hand.get("hand") != "right Dex3" or hand.get("passive_joint") != 20
-            or bench.contact_kpa != 1.922
+            or bench.contact_kpa != limits.contact.validated_kpa
             or any(hand.get(key) != getattr(bench, key) for key in BENCH_FIELDS)):
         raise ValueError("Missing matching right Dex3 lift confirmation for the empty Prometheus mug")
     camera = json.loads((LOCAL_CONFIG / "head-d435i.json").read_text())

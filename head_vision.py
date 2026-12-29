@@ -10,6 +10,7 @@ from PIL import Image
 from gpt_cli import codex, dump, resolve_codex
 from prompt_loader import load_phrases, render_prompt
 from rim_fit import refine
+from robot_limits import limits as cfg
 
 LANDMARKS = load_phrases("landmark_descriptions")
 POINT = {
@@ -82,7 +83,11 @@ def pixel(frame, kind, reply):
     u, v, score = (p.get(k) for k in ("u", "v", "confidence"))
     if any(type(n) is not int for n in (u, v, score)):
         raise ValueError(f"Invalid {kind} observation")
-    if not (0 <= u < frame.shape[1] and 0 <= v < frame.shape[0] and 75 <= score <= 100):
+    if not (
+        0 <= u < frame.shape[1]
+        and 0 <= v < frame.shape[0]
+        and cfg.vision.min_confidence <= score <= 100
+    ):
         raise ValueError(f"Out-of-frame or uncertain {kind} observation")
     return np.array([u, v]), score / 100
 
