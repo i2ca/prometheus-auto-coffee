@@ -275,3 +275,25 @@ def test_require_measured_bench_values(tmp_path, plan):
         path.write_text(json.dumps({**valid, key: value}))
         with pytest.raises(ValueError):
             BenchSetup.load(path)
+
+
+def test_no_closure_while_waiting_for_astra(plan, bridge, tmp_path):
+    calls = []
+    trace = motion.MotionTrace()
+
+    def guide(state, request, closing):
+        if request:
+            calls.append(state.q)
+        if closing:
+            raise RuntimeError("Missing decision")
+
+    with pytest.raises(RuntimeError, match="Missing decision"):
+        run_trial(plan, bridge, lambda: None, bridge.report, guide=guide, trace=trace)
+    assert len(calls) == 1
+    trace.save(tmp_path / "motion.npz")
+    with np.load(tmp_path / "motion.npz", allow_pickle=False) as recorded:
+        assert len(recorded["phase"]) == len(bridge.sent)
+        assert set(recorded["phase"]) == {"reach"}
+        assert recorded["q_rad"].shape == (len(bridge.sent), 43)
+        assert np.all(np.diff(recorded["elapsed_s"]) > 0)
+        np.testing.assert_allclose(recorded["requested_right_rad"], [q for _,q in bridge.sent])

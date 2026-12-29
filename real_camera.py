@@ -6,39 +6,12 @@ import json
 import math
 import threading
 import time
-from dataclasses import dataclass, field
 
 import numpy as np
 import zmq
 from PIL import Image
 
-
-class CameraError(RuntimeError):
-    """No trustworthy current observation is available."""
-
-
-@dataclass(frozen=True)
-class Frame:
-    rgb: np.ndarray
-    timestamp: float  # Unix seconds from the selected sensor on the Jetson
-    received: float  # local monotonic time
-    config: dict = field(default_factory=dict)
-    key: str = "head_stereo_left"
-    intrinsics: dict | None = None
-    depth_png: str | None = field(default=None, repr=False)
-
-    @property
-    def sensor(self):
-        # The publisher uses the same head_stereo_left key for two cameras.
-        if self.config.get("cabeca_realsense_como_zed") is True:
-            return "D435i"
-        if self.config.get("zed") is True:
-            return "ZED"
-        return "Unknown"
-
-    def age(self):
-        # A clock correction must not make an old, disconnected stream appear live.
-        return max(time.time() - self.timestamp, time.monotonic() - self.received)
+from robot_signals import CameraError, Frame
 
 
 def decode_frame(packet, key="head_stereo_left"):
@@ -168,7 +141,7 @@ class RealCamera:
                 raise CameraError("Camera subscriber closed")
             if self._error:
                 raise CameraError(self._error)
-            if self._frame.age() > self.max_age:
+            if self._frame.age(time) > self.max_age:
                 raise CameraError(f"Stale {self.key} frame. Check the camera and clock sync.")
             return self._frame
 
@@ -197,6 +170,6 @@ class RealCamera:
                 "key": self.key,
                 "sensor": self._frame.sensor if self._frame and not error else None,
                 "timestamp": self._frame.timestamp if self._frame else None,
-                "age_ms": round(1000 * self._frame.age()) if self._frame else None,
+                "age_ms": round(1000 * self._frame.age(time)) if self._frame else None,
                 "error": error,
             }

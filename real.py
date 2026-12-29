@@ -1,8 +1,7 @@
-"""Supervised stage 1 using the WLA camera publisher and v3 G1 bridge."""
+"""Supervised Astra pickup station for interchangeable MuJoCo and G1 I/O."""
 
 import argparse
 import base64
-import ipaddress
 import json
 import queue
 import secrets
@@ -19,18 +18,30 @@ import numpy as np
 from PIL import Image
 
 import head_vision
-import initial_pose
-import real_config
 import real_policy
 import scene_vision
+from approach_check import ApproachCheck
 from gpt_cli import dump
 from mug_depth import depth_rim, estimate_table, level_rim
-from real_bridge import Bridge, contact_kpa
-from real_camera import Frame, RealCamera
-from real_motion import (BASE_TILT_LIMIT_RAD, MUG_X, MUG_Y, BenchSetup, MugPlan, check_pose, right_at_rest,
-                         pickup_start_readings, right_pose, run_trial, start_pose_issues, unchanged)
+from pickup_review import PickupReview
+from real_motion import (
+    BASE_TILT_LIMIT_RAD,
+    MUG_X,
+    MUG_Y,
+    MotionTrace,
+    MugPlan,
+    check_pose,
+    pickup_start_readings,
+    right_at_rest,
+    right_pose,
+    run_trial,
+    start_pose_issues,
+    unchanged,
+)
 from real_thermal import CASING_LIMIT_C, CASING_WARNING_C, WINDING_LIMIT_C
 from rim_fit import MIN_SUPPORT, AmbiguousRim, WeakRimEdges, refine
+from robot_io import configure_robot, open_robot
+from robot_signals import Frame, contact_kpa
 from stages import ALL_STAGES, STAGES, commands_for
 from station import Console
 
@@ -93,7 +104,7 @@ def project_mug(frame, uv, setup, camera, *, shadow=False, depth=None, diagnosti
     )
     if not shadow and frame.sensor == "D435i":
         if depth is None:
-            raise ValueError("A physical pickup requires a successful depth fit")
+            raise ValueError("Pickup requires a successful depth fit")
         gap_mm = float(np.linalg.norm(xy - depth["xyz_m"][:2])) * 1000
         if not np.isfinite(gap_mm) or gap_mm > RGB_DEPTH_LIMIT_MM:
             raise ValueError(f"RGB and depth centers disagree by {gap_mm:.1f} mm. No motion.")
@@ -110,8 +121,21 @@ def check_height(target, measured_mm):
 class Station:
     """One owner thread controls the bridge. The web server can only enqueue intents."""
 
-    def __init__(self, camera, bridge, args, directory):
-        self.camera, self.bridge, self.args = camera, bridge, args
+    def __init__(self, robot, args, directory):
+        # Select both streams together. No addresses or simulated scene
+        # coordinates are retained in the controller's configuration.
+        expected = "real" if args.real else "sim" if args.sim else None
+        if (robot.backend if robot else None) != expected:
+            raise ValueError("Robot I/O does not match the selected session")
+        self.robot = robot
+        self.camera = robot.camera if robot else RecordedHead()
+        self.bridge = robot.body if robot else None
+        self.presets = robot.presets if robot else None
+        self.pose_paths = self.presets.POSES if self.presets else ()
+        self.bench = args.bench
+        self.guide_enabled = args.guide
+        self.review_enabled = args.review
+        self.coffee_console = args.coffee_console
         self.directory = directory
         self.lock = threading.RLock()
         self.jobs = queue.SimpleQueue()
@@ -124,10 +148,14 @@ class Station:
         self.pose_only = args.initial_pose
         self.pickup = args.pickup
         self.level_table = self.pickup and (not self.execute or getattr(args, "level_table", False))
-        self.poses_enabled = args.enable_poses or self.pose_only or (self.pickup and self.execute)
+        self.poses_enabled = self.presets is not None and (
+            args.enable_poses or self.pose_only or (self.pickup and self.execute)
+        )
         self.pose_challenge = None
         self.pose_until = 0.0
         self.plan = None
+        self.review = None
+        self.approach = None
         self.plan_sensor = None
         self.reference_frame = None
         self.last_depth = None
@@ -139,7 +167,11 @@ class Station:
             mode="gpt" if args.dashboard_gpt else "demo" if args.dashboard_demo else "pose" if self.pose_only else
                  "pose_plan" if args.enable_poses else
                  "execute" if self.execute else "shadow",
-            robot="MuJoCo" if args.dashboard_gpt else "Recorded head camera" if args.dashboard_demo else args.robot_host,
+            robot="MuJoCo" if args.dashboard_gpt else "Recorded head camera" if args.dashboard_demo else self.robot.label,
+            backend=self.robot.backend if self.robot else None,
+            review_enabled=args.review,
+            guide_enabled=args.guide,
+            observation_count=0,
             tasks=[title for _, title in STAGES],
             coffee_console=args.coffee_console,
             pickup=args.pickup,
@@ -221,12 +253,12 @@ class Station:
         if self.bridge is not None and not self.pose_only and camera["ok"]:
             try:
                 frame = self.camera.latest()
-                issues = real_config.planning_issues(self.args, frame, bridge["ok"], notes=notes)
+                issues = self.robot.planning_issues(frame, bridge["ok"], notes=notes)
                 if not issues and frame.sensor == "D435i":
                     try:
-                        cam = real_config.projector(self.args, s.q, frame)
+                        cam = self.robot.projector(s.q, frame)
                         if not cam.nominal_mount:
-                            setup = self.args.bench
+                            setup = self.bench
                             surface = (self.info.get("depth_check") or {}).get("surface")
                             if surface and self.level_table:
                                 cam = replace(cam, rotation=np.asarray(surface["correction"]) @ cam.rotation)
@@ -251,11 +283,11 @@ class Station:
                 elif not bridge["ready"]:
                     pickup_blocks.append("Bridge interlock active or unavailable.")
                 if self.execute and camera.get("sensor") != "D435i":
-                    pickup_blocks.append("Waiting for the Prometheus D435i.")
-                if self.args.bench is None or self.args.bench.contact_kpa is None:
+                    pickup_blocks.append("Waiting for the D435i head stream.")
+                if self.bench is None or self.bench.contact_kpa is None:
                     pickup_blocks.append("Dex3 lift threshold unvalidated.")
                 if not self.execute:
-                    pickup_blocks.insert(0, "Physical pickup is disabled in this session, even after a successful plan.")
+                    pickup_blocks.insert(0, "Pickup execution is disabled in this session, even after a successful plan.")
                 if not self.poses_enabled:
                     pose_block = "Pose controls unavailable in this session."
                 elif (self.info["phase"] in ("idle", "reported", "preview")
@@ -274,7 +306,7 @@ class Station:
                     self.pose_challenge = None
             if self.pose_only and self.info["phase"] in ("idle", "reported") and not self.cancelled.is_set():
                 try:
-                    initial_pose.check_inputs(self.camera, self.bridge)
+                    self.presets.check_inputs(self.camera, self.bridge)
                 except (RuntimeError, ValueError) as exc:
                     pose_block = str(exc)
                     self.info["challenge"] = None
@@ -287,14 +319,14 @@ class Station:
             if self.reference_frame is not None:
                 data["reference"] = dict(timestamp=self.reference_frame.timestamp,
                                          final=self.reference_final)
-            if data["phase"] in ("deciding", "locating", "inspecting"):
+            if data["phase"] in ("deciding", "locating", "inspecting", "reviewing"):
                 data["decision_s"] = time.monotonic() - self.phase_started
             return data
 
     def _check_pose_request(self, path=None, *, verify_depth=False):
         if not self.poses_enabled or self.finished or self.cancelled.is_set():
             raise RuntimeError("No physical pose session")
-        state = initial_pose.check_inputs(self.camera, self.bridge, verify_depth=verify_depth)
+        state = self.presets.check_inputs(self.camera, self.bridge, verify_depth=verify_depth)
         origin = right_pose(state)
         if not (origin in ("rest", "initial") and
                 (path is None or path == ("/api/initial-pose" if origin == "rest" else "/api/rest-pose"))):
@@ -305,8 +337,9 @@ class Station:
     def _invalidate_pickup(self):
         self.pose_challenge = None
         self.reference_frame = None
-        self.plan = self.plan_sensor = None
-        self.info.update(challenge=None, target=None, duration_s=None, objects=[], skills=None,
+        self.plan = self.plan_sensor = self.review = self.approach = None
+        self.info.update(challenge=None, observation_count=0, astra_review=None, guide_status=None,
+                         target=None, duration_s=None, objects=[], skills=None,
                          depth_check=None, step=None, progress=0, close_heights=None,
                          close_target_mm=None, planned_heights=None)
 
@@ -325,7 +358,7 @@ class Station:
                     self.bridge.request_stop()
                 return
             if self.pickup:
-                if path in initial_pose.POSES:
+                if path in self.pose_paths:
                     if (phase not in ("idle", "reported", "preview") or not challenge
                             or challenge != self.pose_challenge or now >= self.pose_until):
                         raise RuntimeError("Pose command unavailable or expired")
@@ -336,24 +369,24 @@ class Station:
                     self.jobs.put(path)
                     return
                 if path not in ("/api/locate", "/api/plan-pickup", "/api/start", "/api/heartbeat"):
-                    raise RuntimeError("This console supports only real stage 1 observations and controls.")
+                    raise RuntimeError("This console supports only stage 1 observations and controls.")
                 if phase in ("checking", "unconfirmed", "rejected", "stopped", "finished", "error"):
                     raise RuntimeError("Inspect the robot and the panel before continuing.")
             if self.pose_only:
                 if (
-                    path not in initial_pose.POSES or phase not in ("idle", "reported")
+                    path not in self.pose_paths or phase not in ("idle", "reported")
                     or not self.execute or self.cancelled.is_set()
                     or not challenge or challenge != self.info["challenge"] or now >= self.expires
                 ):
                     raise RuntimeError("Pose unavailable or confirmation expired")
-                initial_pose.check_inputs(self.camera, self.bridge)
+                self.presets.check_inputs(self.camera, self.bridge)
                 self.reference_frame = None
                 self.info.update(phase="checking", challenge=None, message="Checking the Jetson panel…")
                 self.expires = min(self.expires, now + 2.0)
                 self.jobs.put(path)
                 return
             sim_busy = (self.info["simulation"] or {}).get("running")
-            if self.args.coffee_console:
+            if self.coffee_console:
                 if self.execute or self.pose_only:
                     raise RuntimeError("The coffee console requires read-only hardware access.")
                 if path == "/api/coffee/stop" and sim_busy:
@@ -371,7 +404,7 @@ class Station:
                 if path not in ("/api/locate", "/api/scene"):
                     raise RuntimeError("Only simulation and read-only observations are available.")
             if path in ("/api/mode/gpt", "/api/mode/demo"):
-                if self.args.real or self.bridge is not None or self.execute or sim_busy or phase == "locating":
+                if self.robot is not None or self.bridge is not None or self.execute or sim_busy or phase == "locating":
                     raise RuntimeError("Mode changes require an idle simulator console.")
                 gpt = path == "/api/mode/gpt"
                 self.camera.image = self.camera.original
@@ -380,7 +413,7 @@ class Station:
                            target=None, sim_time_s=None, progress=0, step=None, current_stage=None, simulation=None)
                 return
             if self.info["mode"] == "gpt":
-                if self.execute or self.args.real or self.bridge is not None:
+                if self.execute or self.robot is not None or self.bridge is not None:
                     raise RuntimeError("Simulation cannot access the physical station.")
                 if path == "/api/cancel-simulation" and sim_busy:
                     self.sim_cancel.set()
@@ -419,7 +452,7 @@ class Station:
                 if plan_pickup:
                     check_pose(self.bridge.read(), initial_pose=True, check_support=self.execute)
                 if self.execute:
-                    issues = real_config.planning_issues(self.args, frame, True)
+                    issues = self.robot.planning_issues(frame, True)
                     if issues:
                         raise RuntimeError(". ".join(issues))
                 if self.pickup:
@@ -458,12 +491,34 @@ class Station:
             else:
                 raise RuntimeError("Control lease expired or invalid action")
 
+    def plan_pickup(self):
+        """The model can request another observation only while the body is idle."""
+        for count in range(1, real_policy.MAX_OBSERVATIONS + 1):
+            if self.cancelled.is_set():
+                raise RuntimeError("Planning cancelled")
+            self.update(observation_count=count)
+            try:
+                return self.locate(plan_pickup=True)
+            except real_policy.Reobserve:
+                previous = self.reference_frame
+                self.event("locating", "Astra requested a new observation.", target=None,
+                           depth_check=None, challenge=None)
+                deadline = time.monotonic() + 0.6
+                while self.camera.latest().timestamp <= previous.timestamp:
+                    if self.cancelled.wait(0.01) or time.monotonic() >= deadline:
+                        raise RuntimeError("No new head image. Planning cancelled.")
+        raise RuntimeError("Observation limit reached. No plan.")
+
     def locate(self, *, scene=False, plan_pickup=False):
         self.plan = None
         self.attempt += 1
         folder = self.directory / f"capture-{self.attempt:02d}"
         folder.mkdir()
-        frame = self.camera.latest()
+        if self.bridge is not None:
+            observed = self.robot.observe()
+            frame, start = observed.frame, observed.state
+        else:
+            frame = self.camera.latest()
         if plan_pickup and (not self.pickup or self.bridge is None or scene):
             raise RuntimeError("A pickup requires fresh Prometheus camera and joint feedback")
         if self.bridge is not None:
@@ -493,20 +548,16 @@ class Station:
             )
             return
 
-        try:
-            start = self.bridge.read()
-        except RuntimeError:
-            start = None
-        issues = real_config.planning_issues(self.args, frame, start is not None)
+        issues = self.robot.planning_issues(frame, start is not None)
         if self.pickup:
             # Preserve the measured pose even if the rim or depth fit fails.
             observation = dict(action="plan-pickup" if plan_pickup else "locate",
                                timestamp=frame.timestamp, sensor=frame.sensor,
                                planning_issues=issues)
-            if self.args.bench is not None:
-                observation["bench"] = dict(table_z_m=self.args.bench.table_z_m,
-                                            mug_height_m=self.args.bench.mug_height_m,
-                                            mug_diameter_m=self.args.bench.mug_diameter_m)
+            if self.bench is not None:
+                observation["bench"] = dict(table_z_m=self.bench.table_z_m,
+                                            mug_height_m=self.bench.mug_height_m,
+                                            mug_diameter_m=self.bench.mug_diameter_m)
             if start is not None:
                 observation.update(waist_rad=start.q[12:15].tolist(),
                                    imu_rpy_rad=start.rpy.tolist(),
@@ -533,8 +584,8 @@ class Station:
             self.event("preview", "Image coordinates only. " + ". ".join(issues) + ". No motion.")
             return
         self.event("planning", "Estimating the mug rim in pelvis coordinates…")
-        setup = self.args.bench
-        cam = real_config.projector(self.args, start.q, frame)
+        setup = self.bench
+        cam = self.robot.projector(start.q, frame)
         depth = None
         if self.pickup and frame.sensor == "D435i":
             diagnostic = dict(limit_mm=RGB_DEPTH_LIMIT_MM)
@@ -567,7 +618,7 @@ class Station:
                 (folder / "head-depth.png").write_bytes(base64.b64decode(frame.depth_png, validate=True))
             if self.execute:
                 if depth is None:
-                    raise ValueError("No physical plan. " + diagnostic["error"])
+                    raise ValueError("No pickup plan. " + diagnostic["error"])
                 self.last_depth = frame.depth_png
         fit = {}
         try:
@@ -624,6 +675,7 @@ class Station:
         current = self.bridge.read()
         unchanged(start, current)
         requested = None
+        slow_reach = False
         if plan_pickup:
             check_pose(current, initial_pose=True, check_support=self.execute)
             if not (MUG_X[0] <= xy[0] <= MUG_X[1] and MUG_Y[0] <= xy[1] <= MUG_Y[1]):
@@ -632,17 +684,25 @@ class Station:
                 raise ValueError("Pickup needs the measured camera mount.")
             self._repeat_observation(start, frame, target)
             self.event("deciding", "GPT-6.3 is reviewing the observed mug and measured joints…")
-            requested = real_policy.request_pickup(folder, start, target, cancelled=self.cancelled)
+            decision = real_policy.request_pickup(
+                folder, start, target, cancelled=self.cancelled,
+                observation=self.info["observation_count"] or 1,
+            )
+            slow_reach = decision == ("reach_mug_slow", "lift_mug")
+            requested = commands_for((1,)) if slow_reach else decision
             if self.cancelled.is_set() or requested != commands_for((1,)):
                 raise RuntimeError("No valid stage 1 request")
-            self.event("planning", "Checking the requested approach and lift from the measured arm pose…",
-                       skills=list(requested))
+            pace = "slow" if slow_reach else "standard"
+            self.event("planning", f"Astra chose the {pace} approach and conditional lift. Checking path…",
+                       skills=list(decision))
             current = self._repeat_observation(start, frame, target)
         if self.level_table and frame.sensor == "D435i":
-            self.plan = MugPlan(current, xy, self.args.bench, shadow=not self.execute,
-                                requested_skills=requested, table_offset_mm=target["table_offset_mm"])
+            self.plan = MugPlan(current, xy, self.bench, shadow=not self.execute,
+                                requested_skills=requested, slow_reach=slow_reach,
+                                table_offset_mm=target["table_offset_mm"])
         else:
-            self.plan = MugPlan(current, xy, setup, shadow=not self.execute, requested_skills=requested)
+            self.plan = MugPlan(current, xy, setup, shadow=not self.execute,
+                                requested_skills=requested, slow_reach=slow_reach)
         self.plan_sensor = frame.sensor
         self.recheck()
         dump(
@@ -652,6 +712,7 @@ class Station:
                 close_target_mm=self.plan.close_height_mm,
                 planned_heights=self.plan.planned_heights,
                 skills=requested,
+                slow_reach=slow_reach,
                 camera_timestamp=frame.timestamp,
                 target_joints="right arm and right Dex3",
                 contact_kpa=setup.contact_kpa,
@@ -682,6 +743,10 @@ class Station:
         contact_kpa(current.pressure, current.pressure)
         if self.cancelled.is_set():
             raise RuntimeError("Planning cancelled")
+        if self.guide_enabled:
+            self.approach = ApproachCheck(folder, target)
+        if self.review_enabled:
+            self.review = PickupReview(folder, frame, start)
         self.expires = time.monotonic() + PLAN_TTL
         self.event(
             "ready",
@@ -711,9 +776,9 @@ class Station:
             raise RuntimeError("Head camera changed. Locate the mug again.")
         if self.pickup and frame.timestamp <= captured.timestamp:
             raise RuntimeError("Waiting for a new camera frame. Locate again.")
-        camera = real_config.projector(self.args, current.q, frame)
+        camera = self.robot.projector(current.q, frame)
         depth = None
-        setup = self.args.bench
+        setup = self.bench
         if self.level_table and frame.sensor == "D435i":
             surface = estimate_table(frame, camera, target["uv"], setup.mug_height_m, current.rpy)
             setup = replace(setup, table_z_m=surface["z_m"])
@@ -726,7 +791,7 @@ class Station:
             if self.execute and self.finished:
                 check_height(dict(table_offset_mm=offset), self.measured_mm)
         elif self.execute and self.pickup:
-            depth = depth_rim(frame, camera, self.args.bench, target["uv"])
+            depth = depth_rim(frame, camera, self.bench, target["uv"])
             if np.linalg.norm(np.asarray(depth["xyz_m"][:2]) - target["depth_xy_m"]) > 0.004:
                 raise RuntimeError("Depth center changed by over 4 mm. No motion.")
             self.last_depth = frame.depth_png
@@ -758,6 +823,7 @@ class Station:
         self.camera.latest()
 
     def move(self):
+        trace = MotionTrace()
         self.finished = True
         try:
             self.guard()
@@ -768,10 +834,26 @@ class Station:
                 raise RuntimeError("Dashboard heartbeat not confirmed. No motion started.")
             self.guard()
             self.recheck()
-            self.event("moving", "Supervise the pickup. Use Stop robot or Escape to stop.")
+            self.event("moving", "Supervise the pickup. Use Stop or Escape to stop.")
             self.guard()
-            run_trial(self.plan, self.bridge, self.guard, self.update)
+
+            def capture(phase, state, pads):
+                self.review.sample(phase, self.camera.latest(), state, pads)
+
+            def guide(state, *, request, closing):
+                if request:
+                    self.approach.submit(self.camera.latest(), state)
+                self.approach.check(closing=closing)
+                self.update(guide_status=self.approach.status)
+
+            if self.approach:
+                self.approach.start()
+            run_trial(self.plan, self.bridge, self.guard, self.update,
+                      capture=capture if self.review else None, trace=trace,
+                      guide=guide if self.approach else None)
         finally:
+            if self.approach:
+                self.approach.cancel()
             # Heartbeats end with the last command. Keep this distinct from
             # an operator stop while waiting for the v3 latch acknowledgment.
             self.update(challenge=None, phase="latching", message="Verifying the bridge stop…")
@@ -779,6 +861,10 @@ class Station:
                 raise RuntimeError(
                     "Stop not confirmed. Check the robot and physical emergency stop."
                 )
+            try:
+                trace.save(self.directory / "motion.npz")
+            except OSError as exc:
+                print(f"Could not save telemetry: {exc}", flush=True)
             if self.plan is not None and self.plan.height_samples:
                 try:
                     dump(self.directory / "hand-heights.json",
@@ -787,8 +873,20 @@ class Station:
                               samples=self.plan.height_samples))
                 except OSError as exc:
                     print(f"Could not save hand heights: {exc}", flush=True)
+        if self.review and not self.cancelled.is_set():
+            # The station has latched the stop. The model now sees evidence,
+            # never an opportunity to command another movement.
+            self.event("reviewing", "Stop confirmed. Astra is reviewing the recorded pickup…")
+            try:
+                frame = self.camera.latest()
+                self.review.sample("lowered", frame, self.bridge.telemetry(), self.info.get("contact_kpa"))
+                result = self.review.assess(self.cancelled)
+            except Exception as exc:
+                self.event("finished", f"Stop confirmed. Review unavailable. {exc}", progress=1)
+                return
+            self.update(astra_review=result)
         self.event(
-            "finished", "Trial ended. Bridge hold confirmed. Check the mug visually.", progress=1
+            "finished", "Trial ended. Stop confirmed. Check the mug visually.", progress=1
         )
 
     def simulate(self, stage, *, gpt=False):
@@ -852,16 +950,18 @@ class Station:
                 self.event("idle", "Plan expired or cancelled. Locate again.", challenge=None)
             return
         try:
-            if job in COFFEE_ACTIONS and self.args.coffee_console and not self.execute:
+            if job in COFFEE_ACTIONS and self.coffee_console and not self.execute:
                 self.coffee_action(COFFEE_ACTIONS[job])
-            elif job in GPT_SIMULATIONS and not self.args.real and not self.execute and self.bridge is None:
+            elif job in GPT_SIMULATIONS and self.robot is None and not self.execute and self.bridge is None:
                 self.simulate(GPT_SIMULATIONS[job], gpt=True)
             elif job in SIMULATIONS and not self.execute:
                 self.simulate(SIMULATIONS[job])
-            elif job in ("locate", "scene", "plan-pickup"):
-                self.locate(scene=job == "scene", plan_pickup=job == "plan-pickup")
-            elif job in initial_pose.POSES and self.poses_enabled:
-                initial_pose.run(self, job)
+            elif job == "plan-pickup":
+                self.plan_pickup()
+            elif job in ("locate", "scene"):
+                self.locate(scene=job == "scene")
+            elif job in self.pose_paths and self.poses_enabled:
+                self.presets.run(self, job)
             elif job == "move":
                 self.move()
         except Exception as exc:
@@ -872,9 +972,10 @@ class Station:
 
 def parse(argv=None):
     parser = argparse.ArgumentParser(
-        prog="./prometheus head", description=__doc__, allow_abbrev=False
+        prog="./prometheus", description=__doc__, allow_abbrev=False
     )
-    mode = parser.add_mutually_exclusive_group(required=True)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--sim", action="store_true", help="MuJoCo RGB-D and joint I/O (pickup default)")
     mode.add_argument(
         "--real", action="store_true", help="Read the real head camera and bridge, stage 1 only"
     )
@@ -887,8 +988,8 @@ def parse(argv=None):
     parser.add_argument(
         "--robot-host",
         type=str,
-        default="192.168.123.164",
-        help="Jetson IPv4 address (default %(default)s)",
+        default=None,
+        help="Jetson IPv4 address (default 192.168.123.164)",
     )
     parser.add_argument(
         "--port", type=int, default=8091, help="Local dashboard port (default %(default)s)"
@@ -902,7 +1003,7 @@ def parse(argv=None):
         "--bench", type=Path, help="Measured bench JSON (Shadow default config/local/bench.json)"
     )
     parser.add_argument(
-        "--execute", action="store_true", help="Enable supervised physical controls"
+        "--execute", action="store_true", help="Enable supervised controls on the selected robot"
     )
     parser.add_argument(
         "--initial-pose", action="store_true",
@@ -923,22 +1024,45 @@ def parse(argv=None):
     parser.add_argument("--coffee-console", action="store_true",
                         help="Show local MuJoCo controls alongside read-only Prometheus data")
     parser.add_argument("--pickup", action="store_true",
-                        help="Measured initial pose and GPT stage 1 on Prometheus")
+                        help="Use the shared Astra pickup controller")
     parser.add_argument("--level-table", action="store_true",
                         help="Use level-table depth and IMU alignment for supervised pickup")
     parser.add_argument("--enable-poses", action="store_true",
                         help="Enable supervised physical Jetson poses alongside read-only pickup planning")
+    parser.add_argument("--cup", nargs=2, type=float, metavar=("X", "Y"),
+                        help="Set simulated mug placement in pelvis meters (I/O only)")
+    parser.add_argument("--guide", action="store_true",
+                        help="Require an additional Astra decision before finger closure")
+    parser.add_argument("--review", action="store_true",
+                        help="Send a montage and sensor samples to Astra after the stop is confirmed")
     args = parser.parse_args(argv)
+    if args.pickup and not (args.real or args.dashboard_demo or args.dashboard_gpt):
+        args.sim = True
+    if not (args.sim or args.real or args.dashboard_demo or args.dashboard_gpt):
+        parser.error("Choose --pickup, --real or a dashboard mode")
+    if args.sim:
+        if not args.pickup or args.enable_poses or args.initial_pose or args.coffee_console:
+            parser.error("--sim is for the pickup controller only, without Jetson presets")
+        if args.robot_host is not None or args.calibration or args.bench:
+            parser.error("The simulated robot cannot use a Jetson address or private profiles")
+        if args.cup and not (0.25 <= args.cup[0] <= 0.65 and abs(args.cup[1]) <= 0.40):
+            parser.error("Place the simulated mug on the tabletop in meters")
+    elif args.cup is not None:
+        parser.error("--cup is available only on the simulated robot")
+    if (args.review or args.guide) and not (args.pickup and args.execute):
+        parser.error("--guide and --review require pickup --execute")
+    if args.pickup and not args.headless:
+        args.open_browser = True
     if args.level_table and not (args.pickup and args.execute):
         parser.error("--level-table requires pickup --execute")
     if args.enable_poses and (not args.pickup or args.execute):
         parser.error("--enable-poses requires --pickup and excludes pickup execution")
-    if args.pickup and (not args.real or args.initial_pose or args.coffee_console):
-        parser.error("--pickup needs the real stage 1 station, without simulation or pose-only options")
+    if args.pickup and (not (args.real or args.sim) or args.initial_pose or args.coffee_console):
+        parser.error("--pickup requires --sim or --real without a separate demo or pose session")
     if args.coffee_console and (not args.real or args.execute or args.initial_pose):
         parser.error("--coffee-console requires --real with motor commands disabled")
     if args.execute and not args.initial_pose and not args.pickup:
-        parser.error("Direct motion requires the dedicated ./prometheus pickup --execute session")
+        parser.error("Direct physical motion requires ./prometheus pickup --real --execute")
     if not 0 <= args.port < 65536:
         parser.error("Invalid dashboard port")
     if args.initial_pose:
@@ -950,18 +1074,7 @@ def parse(argv=None):
         if args.bench or args.calibration:
             parser.error("The supervised trial uses only the confirmed config/local station profiles")
     try:
-        host = ipaddress.IPv4Address(args.robot_host)
-        if host.is_unspecified or host.is_multicast or host.is_reserved:
-            raise ValueError("Use the unicast IPv4 address of the Jetson")
-        args.robot_host = str(host)
-        if args.calibration:
-            args.calibration = args.calibration.expanduser()
-        if args.execute and args.pickup and not args.list_stages:
-            args.bench = real_config.trial_bench()
-        elif args.bench:
-            args.bench = BenchSetup.load(args.bench, observation=not args.execute)
-        elif args.real and not args.list_stages and not args.initial_pose:
-            args.bench = real_config.default_bench()
+        configure_robot(args)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     return args
@@ -1001,6 +1114,8 @@ def main():
         if args.enable_poses else "Prometheus · Initial and rest poses · Operator confirmation required"
         if args.initial_pose else f"Stage 1 · {STAGES[0][1]} · "
         + (
+            "MuJoCo RGB-D / supervised simulation" if args.sim and args.execute else
+            "MuJoCo RGB-D / motion disabled" if args.sim else
             "Offline replay"
             if args.dashboard_demo
             else "Supervised physical trial"
@@ -1011,18 +1126,13 @@ def main():
     )
     if args.list_stages:
         return
-    directory = Path("runs") / f"{'real' if args.real else 'dashboard'}-{time.time_ns()}"
+    prefix = "real" if args.real else "sim" if args.sim else "dashboard"
+    directory = Path("runs") / f"{prefix}-{time.time_ns()}"
     directory.mkdir(parents=True, mode=0o700)
     print(f"Logs: {directory}", flush=True)
     with ExitStack() as stack:
-        camera = stack.enter_context(RealCamera(args.robot_host)) if args.real else RecordedHead()
-        bridge = (
-            stack.enter_context(Bridge(args.robot_host, writable=args.execute and not args.initial_pose,
-                                       panic_only=args.initial_pose or args.enable_poses))
-            if args.real
-            else None
-        )
-        station = Station(camera, bridge, args, directory)
+        robot = stack.enter_context(open_robot(args, directory)) if args.real or args.sim else None
+        station = Station(robot, args, directory)
         console = stack.enter_context(Console(station, args.port))
         print(f"Operator console: {console.url}", flush=True)
         if args.open_browser:
@@ -1030,7 +1140,7 @@ def main():
         if args.video:
             stop = threading.Event()
             video = threading.Thread(
-                target=record_head, args=(camera, directory, stop), daemon=True
+                target=record_head, args=(station.camera, directory, stop), daemon=True
             )
             video.start()
             stack.callback(video.join, 2)

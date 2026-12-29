@@ -36,7 +36,7 @@ def xyz(v):
     return " ".join(map(str, v))
 
 
-def build(cup=(0.33, -0.19), filter_xy=(0.34, -0.014), kettle=(0.335, 0.15)):
+def build(cup=(0.33, -0.19), filter_xy=(0.34, -0.014), kettle=(0.335, 0.15), *, configure=None):
     xml = ET.parse(SCENE).getroot()
     assets = str(SCENE.parent / "assets")
     xml.find("compiler").attrib.update(meshdir=assets, texturedir=assets)
@@ -174,6 +174,8 @@ def build(cup=(0.33, -0.19), filter_xy=(0.34, -0.014), kettle=(0.335, 0.15)):
                         solimp=".98 .999 .001",
                         priority="1",
                     )
+    if configure is not None:
+        configure(xml)
     return mj.MjModel.from_xml_string(ET.tostring(xml, encoding="unicode"))
 
 
@@ -237,9 +239,13 @@ class Sim:
             d.qpos[sl] = np.clip(d.qpos[sl] + np.clip(dq, -0.15, 0.15), lo + 0.002, hi - 0.002)
         return d.qpos[sl].copy(), np.linalg.norm(dp)
 
-    def step(self):
+    def step(self, *, arm_gravity=None):
         d = self.d
         d.ctrl[:] = self.kp * (self.q - d.qpos[:43]) + d.qfrc_bias[:43]
+        if arm_gravity is not None:
+            # The pickup adapter receives arm feedforward from the controller.
+            for joints, torque in ((ARM["left"], arm_gravity[:7]), (ARM["right"], arm_gravity[7:])):
+                d.ctrl[joints] += torque - d.qfrc_bias[joints]
         mj.mj_step(self.m, d)
         self.steps += 1
         if self.hook:

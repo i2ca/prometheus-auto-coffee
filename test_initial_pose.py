@@ -13,6 +13,7 @@ import initial_pose
 import real
 from real_camera import Frame
 from real_motion import INITIAL_RIGHT, REST_RIGHT, RIGHT
+from robot_io import PrometheusIO
 
 
 def simulated_station(directory):
@@ -30,7 +31,7 @@ def simulated_station(directory):
                             reason="", temperature=36, dq=np.zeros(43),
                             thermal=None, thermal_block="")
     bridge = SimpleNamespace(read=lambda: state, telemetry=lambda: state, stop_connected=True)
-    return real.Station(camera, bridge, args, directory)
+    return real.Station(PrometheusIO(camera, bridge, args), args, directory)
 
 
 def test_pose_reports_separate_thermal_channels(tmp_path):
@@ -68,7 +69,9 @@ def test_pose_requires_explicit_session(tmp_path):
         with pytest.raises(SystemExit):
             real.parse(flags + ["--initial-pose"])
     for flags in (["--real"], ["--dashboard-demo"]):
-        station = real.Station(real.RecordedHead(), None, real.parse(flags), tmp_path)
+        args = real.parse(flags)
+        robot = PrometheusIO(real.RecordedHead(), None, args) if args.real else None
+        station = real.Station(robot, args, tmp_path)
         with pytest.raises(RuntimeError):
             station.command("/api/initial-pose", "forged")
 
@@ -91,7 +94,7 @@ def test_pose_confirmation_cannot_start_pickup(session, tmp_path):
     state.rpy = np.zeros(3)
     state.q[RIGHT] = REST_RIGHT
     state.rpy[1] = -0.070
-    app = real.Station(old.camera, old.bridge, args, tmp_path)
+    app = real.Station(PrometheusIO(old.camera, old.bridge, args), args, tmp_path)
     data = app.snapshot()
     assert data["bridge"]["base_tilt"] == {"peak": 0.070, "limit": 0.075}
     token = data["pose_challenge"]

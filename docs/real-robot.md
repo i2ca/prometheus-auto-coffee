@@ -1,6 +1,6 @@
 # Physical Prometheus · Stage 1
 
-**Physical controls are opt-in.** See [Initial pose on Prometheus](#initial-pose-on-prometheus) before using either preset. Both presets command both arms, hands and the waist. Use `./prometheus pickup --enable-poses` for presets and planning, or `./prometheus pickup --execute` for presets and [one supervised pickup](#one-supervised-trial). The default `./prometheus pickup` session is read-only.
+**Physical controls are opt-in.** See [Initial pose on Prometheus](#initial-pose-on-prometheus) before using either preset. Both presets command both arms, hands and the waist. Use `./prometheus pickup --real --enable-poses` for presets and planning, or `./prometheus pickup --real --execute` for presets and [one supervised pickup](#one-supervised-trial). Run `./prometheus pickup --real` for read-only access. **Omitting `--real` now selects MuJoCo.** See [the shared pickup guide](shared-pickup.md) for the simulation workflow.
 
 [Setup](../README.md#run-from-a-fresh-clone) · [Head-camera vision](head-vision.md) · [Bench template](bench.example.json) · [Source files](#adding-feedback)
 
@@ -122,7 +122,7 @@ Shadow requires matching live intrinsics, fresh joint telemetry and a complete b
 
 ## Measure and check a path without motion
 
-For the read-only stage 1 workflow, run `./prometheus pickup`. The pose detector compares all seven measured right arm angles with the initial and rest presets. The station always uses measured angles for planning. **Locate mug** takes a single image. **Plan pickup with GPT-6.3** requests a fresh localization and a separate structured decision from that same image and its measured state. Unknown skills, parameters, changed poses and rim shifts over 4 mm stop planning. In Shadow the D435i wall fit is diagnostic. The supervised trial requires both a valid rim fit and an independent wall fit with updated raw depth. A new RGB timestamp alone cannot prove depth freshness. The local run folder holds the observation and policy records.
+For the read-only stage 1 workflow, run `./prometheus pickup --real`. The pose detector compares all seven measured right arm angles with the initial and rest presets. The station always uses measured angles for planning. **Locate mug** takes a single image. **Plan pickup with GPT-6.3** requests a fresh localization and a separate structured decision from that same image and its measured state. Astra can request up to two further observations, choose a standard or slower reach and conditional lift, or stop. Unknown skills, parameters, changed poses and rim shifts over 4 mm stop planning. In Shadow the D435i wall fit is diagnostic. The supervised trial requires both a valid rim fit and an independent wall fit with updated raw depth. A new RGB timestamp alone cannot prove depth freshness. The local run folder holds the observation and policy records.
 
 Run `./prometheus pickup-check` to open Shadow on a free local port. With the measured D435i mount the browser outlines the right-hand test area in yellow at the height of the mug rim. Check the center of the opening against this outline. The guide uses the measured waist angles and bench profile. It cannot establish clearance, grasp quality or physical readiness.
 
@@ -189,7 +189,7 @@ With the team's services already running, start the console on the DGX. Opening 
 
 ```bash
 cd ~/humanoid/prometheus-auto-coffee
-./prometheus pickup --enable-poses
+./prometheus pickup --real --enable-poses
 ```
 
 Check **Real poses · Pickup planning only**. The console compares all seven right arm angles with the rest and initial presets. It offers the transition from rest to initial, or from initial to rest. It checks the measured start again before dispatch. Once the initial pose and open right hand are measured, **Plan pickup with GPT-6.3** can check a path without sending motor commands. Each pose request clears the previous plan. The separate pose-only console is available with `./prometheus head --real --execute --initial-pose --port 8092 --open-browser`.
@@ -210,7 +210,7 @@ Close any other idle pose console. Open the combined console on the DGX.
 
 ```bash
 cd ~/humanoid/prometheus-auto-coffee
-./prometheus pickup --execute
+./prometheus pickup --real --execute
 ```
 
 1. Opening the page sends no motion command. From rest, confirm the preset and select **Move to initial pose**. From initial, **Return to rest pose** is available with empty hands before the trial. Each preset clears the previous observation and plan. The Jetson latches the bridge after a preset. Follow the local recovery procedure before continuing in the same window. The DGX never rearms it. Check live video, Loco mode, the stop circuit, motor temperatures, the measured initial pose and the open right hand. **Plan pickup with GPT-6.3** captures a fresh observation. Neither a saved plan nor **Locate mug** alone can enable execution.
@@ -219,13 +219,15 @@ cd ~/humanoid/prometheus-auto-coffee
 4. The shared arm controller holds the waist and measured left arm posture. Joint 20 stays passive with zero gains and torque. Only the right arm approaches and only the right Dex3 receives finger commands. After establishing an unloaded baseline, the controller requires opposing contact for at least four distinct samples and 250 ms before requesting a 55 mm lift. It holds briefly, lowers the mug in place and requests a latched stop. It does not automatically open the hand or retract. Verify the result visually.
 5. **Stop robot**, Escape, loss of focus or heartbeat, stale telemetry, lost video or contact loss during the lift request a stop. Browser heartbeats expire after 500 ms and a DGX watchdog monitors command gaps against 100 ms. The Jetson walking watchdog does not cover these arm commands. Use the physical stop in an emergency or if a stop is unconfirmed. Follow the local recovery procedure. There is no automatic restart.
 
+The optional [Astra guidance and review](shared-pickup.md#what-astra-decides) send additional images and telemetry to the model. Both options have been exercised in MuJoCo only. With `--guide`, a delayed answer can cause a stop with the arm extended. Review this behavior and the local recovery procedure before any hardware evaluation. A review cannot start a new motion.
+
 ### Supervised level-table option
 
-For the experimental corrected trial, use `./prometheus pickup --execute --level-table` in the supervised procedure above. Both pose buttons remain available. With the robot in its measured initial posture, independently measure the tabletop and pelvis origin from the same floor datum outside the motion envelope. Enter tabletop height minus pelvis height in millimeters. Use a positive sign if the tabletop is higher. Do not copy the camera estimate into the field. The vertical difference along gravity differs from the local pelvis-frame Z at the mug when the robot tilts. The server checks agreement within 4 mm at confirmation and again before arming. This is an experimental consistency threshold. A disagreement requires checking calibration and the reference points. The planner orients the collision plane using measured roll and pitch. A level plane alone cannot validate horizontal placement. Verify the rim and workspace independently.
+For the experimental corrected trial, use `./prometheus pickup --real --execute --level-table` in the supervised procedure above. Both pose buttons remain available. With the robot in its measured initial posture, independently measure the tabletop and pelvis origin from the same floor datum outside the motion envelope. Enter tabletop height minus pelvis height in millimeters. Use a positive sign if the tabletop is higher. Do not copy the camera estimate into the field. The vertical difference along gravity differs from the local pelvis-frame Z at the mug when the robot tilts. The server checks agreement within 4 mm at confirmation and again before arming. This is an experimental consistency threshold. A disagreement requires checking calibration and the reference points. The planner orients the collision plane using measured roll and pitch. A level plane alone cannot validate horizontal placement. Verify the rim and workspace independently.
 
 ### Diagnose grasp height without motion
 
-Use `./prometheus pickup` and **Locate mug**. For each Shadow observation, the D435i estimates a dominant plane outside the mug, checks depth support around it and intersects the rim ray with the plane offset by the measured mug height. **Table Z at mug** is positive above the pelvis. Shadow uses this local height for the mug fit and a planning surface aligned to gravity. It checks for changes over 4 mm before accepting a preview. A failed plane fit yields pixels only. Fixed-profile execution retains the measured height.
+Use `./prometheus pickup --real` and **Locate mug**. For each Shadow observation, the D435i estimates a dominant plane outside the mug, checks depth support around it and intersects the rim ray with the plane offset by the measured mug height. **Table Z at mug** is positive above the pelvis. Shadow uses this local height for the mug fit and a planning surface aligned to gravity. It checks for changes over 4 mm before accepting a preview. A failed plane fit yields pixels only. Fixed-profile execution retains the measured height.
 
 **Level table Z at mug** assumes a horizontal table. Shadow fits the rim and wall in the original camera geometry, then projects both observations using the minimum rotation that aligns the tabletop normal with IMU vertical about the camera center. This adjusts all three coordinates for the preview. It cannot identify yaw, translation or IMU bias. Check the camera mount and pelvis reference independently. The level-table option applies the same alignment to physical planning without rewriting calibration. Shadow stores the plane and diagnostics in `depth-check.json` and the local depth image in `head-depth.png` when the wall diagnostic runs.
 

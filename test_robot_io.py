@@ -1,0 +1,251 @@
+"""The same operator session, perception and policy work through either port."""
+
+import json
+import subprocess
+import time
+from dataclasses import replace
+from threading import Event
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+import gpt_cli
+import head_vision
+import real
+import real_config
+import robot_io
+import sim_camera
+from pickup_review import PickupReview
+from sim_body import BENCH, SimBody
+
+REACH = {"action": "reach_mug", "target": "mug"}
+LIFT = {"action": "lift_mug", "target": "hand"}
+AGAIN = {"skills": [{"action": "observe_again", "target": "mug"}]}
+SLOW = {"skills": [dict(REACH, action="reach_mug_slow"), LIFT]}
+
+
+def forbidden(*args, **kwargs):
+    pytest.fail("Unexpected access to hardware, private configuration or model")
+
+
+def test_switch_is_explicit_and_resources_are_exclusive(monkeypatch):
+    for arg in ("Bridge", "RealCamera"):
+        monkeypatch.setattr(robot_io, arg, forbidden)
+    for name in ("trial_bench", "default_bench", "camera_path"):
+        monkeypatch.setattr(real_config, name, forbidden)
+    args = real.parse(["--pickup", "--execute", "--review"])
+    assert args.sim and not args.real and args.robot_host is None
+    with pytest.raises(ValueError, match="does not match"):
+        real.Station(robot_io.PrometheusIO(None, None, args), args, None)
+    with robot_io.open_robot(args) as robot:
+        assert robot.backend == "sim" and robot.presets is None
+        assert robot.observe().state.ready
+        assert not robot.body.armed
+    assert not robot.camera.status()["ok"]
+    for flags, marker in (([], "MuJoCo"), (["--sim"], "MuJoCo"), (["--real"], "Real camera")):
+        output = subprocess.check_output(
+            ["./prometheus", "pickup", *flags, "--list-stages"], text=True
+        )
+        assert marker in output and "motion disabled" in output
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--sim", "--real"],
+        ["--sim", "--enable-poses"],
+        ["--sim", "--robot-host", "127.0.0.1"],
+        ["--sim", "--bench", "unknown"],
+        ["--sim", "--calibration", "unknown"],
+        ["--real", "--cup", ".31", "-.17"],
+        ["--sim", "--cup", "nan", "0"],
+        ["--sim", "--stages", "2"],
+        ["--review"],
+        ["--sim", "--initial-pose", "--execute"],
+    ],
+)
+def test_mixed_sessions_rejected(extra):
+    with pytest.raises(SystemExit):
+        real.parse(["--pickup", *extra])
+
+
+@pytest.fixture(scope="module")
+def observations():
+    # Only this fixture knows the placement. The controller sees frames and state.
+    with SimBody((0.300, -0.155)) as body, sim_camera.SimCamera(body) as camera:
+        frames = [camera.latest()]
+        deadline = time.monotonic() + 5
+        while len(frames) < 6 and time.monotonic() < deadline:
+            frame = camera.latest()
+            if frame.timestamp > frames[-1].timestamp:
+                frames.append(frame)
+            time.sleep(0.01)
+        assert len(frames) == 6
+        return frames, body.read()
+
+
+@pytest.fixture
+def policy(monkeypatch):
+    replies = []
+
+    def ask(*args, **kwargs):
+        return replies.pop(0)
+
+    monkeypatch.setattr(head_vision, "resolve_codex", lambda: "fixture")
+    monkeypatch.setattr(
+        head_vision, "codex", lambda *a: {"mug": dict(u=498, v=283, visible=True, confidence=98)}
+    )
+    monkeypatch.setattr(gpt_cli, "resolve_codex", lambda: "fixture")
+    monkeypatch.setattr(gpt_cli, "codex", ask)
+    return replies
+
+
+def make_station(tmp_path, backend, observations):
+    frames, state = observations
+    sequence = iter(range(100))
+
+    def latest():
+        index = next(sequence)
+        return replace(frames[index % len(frames)], timestamp=1000.0 + index / 10)
+
+    camera = SimpleNamespace(latest=latest, status=lambda: dict(ok=True, sensor="D435i"))
+    body = SimpleNamespace(
+        read=lambda: state,
+        telemetry=lambda: state,
+        send=forbidden,
+        arm=forbidden,
+        armed=False,
+        stop_connected=False,
+    )
+    args = real.parse(["--pickup", "--" + backend, "--list-stages"])
+    args.bench = BENCH
+    if backend == "sim":
+        adapter = robot_io.MuJoCoIO(camera, body)
+    else:
+        adapter = robot_io.PrometheusIO(camera, body, args)
+    folder = tmp_path / backend
+    folder.mkdir()
+    return real.Station(adapter, args, folder)
+
+
+def test_identical_observations_drive_identical_policy_and_plan(
+    tmp_path, observations, policy, monkeypatch
+):
+    # Replay into the Jetson adapter using the same intrinsics, without connecting.
+    monkeypatch.setattr(real_config, "planning_issues", lambda *a, **k: [])
+    monkeypatch.setattr(
+        real_config, "projector", lambda args, q, frame: sim_camera.projector(q, frame)
+    )
+    for name in ("sim", "real"):
+        app = make_station(tmp_path, name, observations)
+        policy.extend([AGAIN, SLOW])
+        app.command("/api/plan-pickup")
+        app.process()
+        snapshot = app.snapshot()
+        assert snapshot["backend"] == name and snapshot["observation_count"] == 2
+        assert snapshot["phase"] == "preview", snapshot["message"]
+        assert app.plan and app.plan.shadow and app.plan.slow_reach and not snapshot["challenge"]
+        with pytest.raises(RuntimeError):
+            app.command("/api/start", "forged")
+        np.testing.assert_allclose(snapshot["target"]["xy_m"], [0.300, -0.155], atol=0.002)
+        assert not policy
+    for filename in ("policy-request.json", "policy-prompt.txt", "plan.json"):
+
+        def read(backend):
+            return (tmp_path / backend / "capture-02" / filename).read_bytes()
+
+        assert read("real") == read("sim")
+    data = json.loads((tmp_path / "sim/capture-02/policy-request.json").read_text())
+    assert len(data["right_dex3"]["pad_mean_absolute_kpa"]) == 9 and data["observation"] == 2
+
+
+@pytest.mark.parametrize(
+    "reply, count",
+    [
+        (AGAIN, 3),
+        ({"skills": [{"action": "stop", "target": "hand"}]}, 1),
+        ({"skills": [REACH, LIFT], "motors": [0]}, 1),
+    ],
+)
+def test_no_execution_on_stop_or_unbounded_reply(tmp_path, observations, policy, reply, count):
+    app = make_station(tmp_path, "sim", observations)
+    policy.extend([reply] * count)
+    app.command("/api/plan-pickup")
+    app.process()
+    assert not policy and not app.plan and not app.info["challenge"]
+    assert app.info["observation_count"] == count
+    assert app.info["phase"] == "preview"
+    assert (
+        "observation limit" in app.info["message"]
+        if reply == AGAIN
+        else "GPT" in app.info["message"] or "Unexpected" in app.info["message"]
+    )
+
+
+def test_review_cannot_return_motion(tmp_path, observations, policy):
+    frames, state = observations
+    review = PickupReview(tmp_path, frames[0], state)
+    for index, stage in enumerate(("close", "hold", "lowered"), start=1):
+        review.sample(stage, frames[index], state, [3.0, 4.0])
+    result = {"outcome": "uncertain", "reason": "Hand occlusion."}
+    policy.extend([result, dict(result, command="lift_mug")])
+    assert review.assess(Event()) == result
+    with pytest.raises(ValueError, match="assessment"):
+        review.assess(Event())
+    stop = Event()
+    stop.set()
+    with pytest.raises(RuntimeError, match="cancelled"):
+        review.assess(stop)
+
+
+@pytest.mark.parametrize(
+    "decision",
+    [{"decision": "continue"}, {"decision": "stop"}, {"decision": "continue", "targets": [0]}, {}],
+)
+def test_approach_vote_is_strict_and_nonblocking(tmp_path, observations, policy, decision):
+    from approach_check import ApproachCheck
+
+    frames, state = observations
+    target = dict(uv=[498, 283], xyz_m=[0.300, -0.155, 0.141], support=1, confidence=0.99)
+    policy.append(decision)
+    gate = ApproachCheck(tmp_path, target)
+    gate.start()
+    try:
+        gate.check(closing=False)
+        with pytest.raises(RuntimeError, match="before finger closure"):
+            gate.check(closing=True)
+        frame = replace(frames[0], received=time.monotonic())
+        gate.submit(frame, state)
+        assert gate.done.wait(2)
+        assert not policy
+        if decision == {"decision": "continue"}:
+            gate.check(closing=True)
+            gate.observation = (replace(frame, received=frame.received - 20), state)
+            with pytest.raises(RuntimeError, match="expired"):
+                gate.check(closing=True)
+        else:
+            with pytest.raises(RuntimeError, match="approach"):
+                gate.check(closing=True)
+    finally:
+        gate.cancel()
+        gate.worker.join(1)
+    with pytest.raises(RuntimeError, match="cancelled"):
+        gate.check(closing=True)
+
+
+def test_slow_approach_preserves_the_waypoints_and_limits(observations):
+    from real_motion import MugPlan
+    from stages import commands_for
+
+    _, state = observations
+
+    def make(slow):
+        return MugPlan(
+            state, (0.300, -0.155), BENCH, requested_skills=commands_for((1,)), slow_reach=slow
+        )
+
+    normal, careful = make(False), make(True)
+    for a, b in zip(normal.segments, careful.segments, strict=True):
+        np.testing.assert_array_equal(a.samples, b.samples)
+        assert b.duration == pytest.approx(a.duration * (1.2 if a.kind == "reach" else 1))

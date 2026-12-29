@@ -10,8 +10,8 @@ from scipy.spatial.transform import Rotation
 
 import skills
 from engine import ARM, HAND, OPEN, Sim, min_jerk, mj
-from real_bridge import HAND_MAX, HAND_MIN, contact_kpa
 from rim_fit import supported_mug_size
+from robot_signals import HAND_MAX, HAND_MIN, contact_kpa
 from stages import commands_for
 
 # The legacy physical trial expects 'gravacao'. Shadow starts at the measured joints.
@@ -195,9 +195,10 @@ class MugPlan:
     No simulator steps, simulated object poses or simulator torques are sent.
     """
 
-    def __init__(self, initial, xy, bench, *, shadow=False, requested_skills=None, table_offset_mm=None):
+    def __init__(self, initial, xy, bench, *, shadow=False, requested_skills=None, table_offset_mm=None, slow_reach=False):
         self.shadow = shadow
         self.requested_skills = requested_skills
+        self.slow_reach = slow_reach
         if not bench.supports_geometry(shadow=shadow):
             raise ValueError("Unsupported table height or mug dimensions for this plan")
         if requested_skills is not None and requested_skills != commands_for((1,)):
@@ -384,6 +385,8 @@ class MugPlan:
         if kind == "reach":
             minimum = max(sec / len(required), 0.8 * required.max())
             times = np.r_[0, np.cumsum(np.maximum(required, minimum))]
+            if self.slow_reach:
+                times *= 1.2
             self.segments.append(Segment(action, q, float(times[-1]), kind, times))
         else:
             duration = max(sec, float(required.max()) * len(required))
@@ -420,7 +423,35 @@ class MugPlan:
         return np.r_[tau[15:22], tau[RIGHT]]
 
 
-def run_trial(plan, bridge, guard, report):
+class MotionTrace:
+    """Keep controller inputs and requests in RAM until after the stop."""
+
+    def __init__(self):
+        self.rows = []
+
+    def record(self, stamp, kind, state, target, gravity, pads):
+        # Both adapters return independent snapshots. Targets are fresh arrays.
+        self.rows.append((stamp, kind, state, target, gravity, pads))
+
+    def save(self, path):
+        if not self.rows:
+            return
+        times, phases, states, targets, gravity, pads = zip(*self.rows)
+        np.savez(
+            path,
+            elapsed_s=np.asarray(times) - times[0],
+            phase=phases,
+            q_rad=[s.q for s in states],
+            dq_rad_s=[s.dq for s in states],
+            imu_rpy_rad=[s.rpy for s in states],
+            pressure_pa=[s.pressure for s in states],
+            contact_kpa=[p if p is not None else (np.nan, np.nan) for p in pads],
+            requested_right_rad=targets,
+            requested_gravity_nm=gravity,
+        )
+
+
+def run_trial(plan, bridge, guard, report, *, capture=None, trace=None, guide=None):
     """Called on the bridge owner's thread. The caller latches stop in a finally block.
 
     No autonomous retries. A normal finish lowers the empty mug to its original
@@ -440,6 +471,7 @@ def run_trial(plan, bridge, guard, report):
     unchanged(plan.start, current)
     if plan.requested_skills is not None:
         check_pose(current, initial_pose=True, check_support=True)
+    guide_sent = False
     done = 0
     history = []
     reference = None
@@ -449,6 +481,7 @@ def run_trial(plan, bridge, guard, report):
     confirmation = None
     for segment in plan.segments:
         first_sample = True
+        sampled = False
         start = time.monotonic()
         last = start
         elapsed = 0
@@ -493,14 +526,30 @@ def run_trial(plan, bridge, guard, report):
                 if segment.kind in ("lift", "hold", "lower") and not contact:
                     raise RuntimeError("Opposing finger contact lost")
             plan.check_geometry(current.q, 0.007)
+            # Ask on the first approach, without waiting. The first closing
+            # target is forbidden until the current trial has a positive vote.
+            if guide and (segment.kind == "reach" or (segment.kind == "close" and first_sample)):
+                request = not guide_sent and segment is plan.segments[0] and elapsed >= 0.55 * segment.duration
+                guide(state=current, request=request, closing=segment.kind == "close")
+                guide_sent |= request
             if segment.kind in ("close", "lift", "hold") and first_sample:
                 first_sample = False
                 sample = dict(phase=segment.kind, **plan.hand_heights(),
                               q_rad=current.q.tolist(), contact_kpa=pads)
                 plan.height_samples.append(sample)
+            # Retain review snapshots only. The optional post-run assessment
+            # waits for a confirmed stop.
+            if capture is not None and not sampled and (
+                (segment.kind == "close" and elapsed >= segment.duration - 0.12)
+                or (segment.kind == "hold" and elapsed >= 0.5)
+            ):
+                capture(segment.kind, current, pads)
+                sampled = True
             gravity = plan.gravity(current, target)
             guard()
             bridge.send(target[:7], target[7:], gravity=gravity)
+            if trace is not None:
+                trace.record(now, segment.kind, current, target, gravity, pads)
             report(step=segment.label, progress=(done + elapsed) / plan.duration, contact_kpa=pads,
                    close_heights=plan.height_samples[0] if plan.height_samples else None)
             if elapsed >= segment.duration:
@@ -526,6 +575,10 @@ def run_trial(plan, bridge, guard, report):
                         and np.max(np.abs(current.q[RIGHT] - confirmation)) > 0.05
                     ):
                         raise RuntimeError("Arm did not return to the grasp pose")
+                    # Respect the same control period across a segment boundary.
+                    # The next segment starts at this exact same target.
+                    if segment is not plan.segments[-1]:
+                        time.sleep(max(0, PERIOD - (time.monotonic() - now)))
                     break
             time.sleep(max(0, PERIOD - (time.monotonic() - now)))
         done += segment.duration

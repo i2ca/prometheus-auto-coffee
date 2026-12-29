@@ -1,0 +1,12 @@
+{
+  "skills": [
+    {
+      "action": "reach_mug",
+      "target": "mug"
+    },
+    {
+      "action": "lift_mug",
+      "target": "hand"
+    }
+  ]
+}

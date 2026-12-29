@@ -106,6 +106,11 @@ button:focus-visible, input:focus-visible { outline-offset: 3px; outline: 3px so
 [data-pickup] .task > .row, [data-pickup] .task > h1 { order: -2; }
 [data-pickup] #pose-controls { order: -1; border-top: 0; margin: 0 0 14px; padding: 0; }
 [data-pickup] #pose-note { color: #874300; }
+#astra-review { padding: 14px 16px; margin-bottom: 16px; border-radius: 9px; background: #f2f7fa; }
+#astra-review .row { flex-wrap: wrap; gap: 6px; }
+#review-reason { font-size: 14px; margin-top: 9px; }
+#guide-notice, #review-notice { padding-left: 10px; border-left: 3px solid var(--teal); }
+#pickup-status[data-tone="warn"], #table-match[data-tone="warn"], #pickup-help[data-tone="warn"] { color: #874300; }
 #scene { width: 100%; margin-top: 8px; }
 #scene:enabled { background: #e2f4f1; color: #075d51; }
 #planning-issues { color: #874300; }
@@ -205,6 +210,10 @@ li time { font: 13px/1.5 var(--mono); color: var(--muted); white-space: nowrap; 
   .readings div { padding-inline: 12px; }
 }
 @media (max-width: 580px) {
+  [data-pickup] .identity { display: none; }
+  [data-pickup] .masthead .layout > .row:last-child { width: 100%; }
+  [data-pickup] .camera-bar { flex-wrap: wrap; gap: 4px; }
+  [data-pickup] .camera-bar h2, [data-pickup] .camera-bar > .row { flex-wrap: wrap; }
   #task-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #task-list button { font-size: 13px; padding: 8px; gap: 6px; }
   .tasks { padding: 12px; }

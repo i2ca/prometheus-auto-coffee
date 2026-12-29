@@ -8,7 +8,21 @@ Prometheus, I2CA’s Unitree G1 with Dex3 hands, makes pour-over coffee at a pre
 
 [![Two camera views of Prometheus holding the kettle by its handle and pouring into a dripper above a white mug](demo/cover.png)](demo/videos/00-sequence.mp4)
 
-## What happened in the recorded run
+## Develop one Astra controller for MuJoCo and Prometheus
+
+Use this workflow for **stage 1**. The same code observes the head RGB-D stream, joints, IMU and hand pressure, asks GPT-6.3 Astra for decisions and drives the right arm and Dex3. The adapter supplies the sensors, calibration and command transport.
+
+```bash
+./prometheus pickup --sim --execute --guide --review --video
+```
+
+In the web console, select **Plan pickup with GPT-6.3**. At **Ready**, review the plan, tick the confirmation and click **Start simulated pickup** once. Keep the tab focused. Close the session with Ctrl+C in the terminal after the review. The terminal prints the run folder.
+
+**Change from the DGX version** — bare `./prometheus pickup` now selects simulation. Choose `--real` explicitly on the DGX. Omit `--execute` for planning only on either device. Physical presets are also opt-in. The five-stage simulation below uses the original coffee scene and controller. Stages 2–5 have no hardware implementation.
+
+[Shared controller and transfer guide](docs/shared-pickup.md) · [Simulated head video](demo/pickup/head.mp4) · [Four views reviewed by Astra](demo/pickup/review.png)
+
+## What happened in the recorded five-stage run
 
 | Skill | Measured result | Recording |
 | --- | --- | --- |
@@ -77,15 +91,15 @@ The [operator guide](docs/real-robot.md) covers [private station files](docs/rea
 
 #### Real mug pickup workflow
 
-Run `./prometheus pickup` to open a real, read-only stage 1 session. **Locate mug** works at rest. In Shadow, the D435i estimates the tabletop plane from each depth capture and computes the local table height relative to the pelvis at the mug. The rim adds the measured mug height. See [height diagnostics](docs/real-robot.md#diagnose-grasp-height-without-motion) for the IMU comparison. The experimental `./prometheus pickup --execute --level-table` session uses this correction with an independent vertical height check. Omitting `--level-table` during execution selects the fixed bench profile.
+Run `./prometheus pickup --real` to open a real, read-only stage 1 session. **Locate mug** works at rest. In Shadow, the D435i estimates the tabletop plane from each depth capture and computes the local table height relative to the pelvis at the mug. The rim adds the measured mug height. See [height diagnostics](docs/real-robot.md#diagnose-grasp-height-without-motion) for the IMU comparison. The experimental `./prometheus pickup --real --execute --level-table` session uses this correction with an independent vertical height check. Omitting `--level-table` during execution selects the fixed bench profile.
 
-**Plan pickup with GPT-6.3** requires the measured right arm in the team's initial pose with the right hand open. It obtains a new image for localization. After a valid metric fit, it sends the same image again along with the measured rim, right arm, right Dex3, waist and IMU data. GPT can propose the ordered reach and lift skills or stop. Local code checks fresh sensor readings, computes the path from the measured joints and verifies it again. No model output supplies motor targets. Planning never sends actuator commands.
+**Plan pickup with GPT-6.3** requires the measured right arm in the team's initial pose with the right hand open. It obtains a new image for localization. After a valid metric fit, it sends the same image again along with the measured rim, right arm, right Dex3, waist and IMU data. Astra can request a new observation, choose a normal or slower reach and conditional lift, or stop. See [optional in-motion guidance and post-trial review](docs/shared-pickup.md#what-astra-decides). Local code checks fresh sensor readings, computes the path from the measured joints and verifies it again. No model output supplies motor targets. Planning never sends actuator commands.
 
 **Base tilt / limit** shows the larger absolute value of IMU roll and pitch. The starting pose check allows up to 0.075 rad per axis, set by `BASE_TILT_LIMIT_RAD` in [real_motion.py](real_motion.py). A successful pose check lets the operator request planning. The D435i preview accepts an XY difference of up to 15 mm between RGB and depth centers in one capture, set by `RGB_DEPTH_LIMIT_MM` in [real.py](real.py). The separate limit for rim movement between captures remains 4 mm.
 
-Run `./prometheus pickup --enable-poses` for **Real poses · Pickup planning only**. The console opens without moving the robot. A local operator can request **Move to initial pose** from measured rest or **Return to rest pose** from the measured initial pose. Both presets move **both arms, both hands and the waist**. Check the [operator procedure](docs/real-robot.md#initial-pose-on-prometheus) before confirming either preset.
+Run `./prometheus pickup --real --enable-poses` for **Real poses · Pickup planning only**. The console opens without moving the robot. A local operator can request **Move to initial pose** from measured rest or **Return to rest pose** from the measured initial pose. Both presets move **both arms, both hands and the waist**. Check the [operator procedure](docs/real-robot.md#initial-pose-on-prometheus) before confirming either preset.
 
-For [one supervised physical trial](docs/real-robot.md#one-supervised-trial), run `./prometheus pickup --execute`. The same console offers **Move to initial pose** from rest and **Return to rest pose** from initial before the trial. After a preset, follow the local bridge recovery procedure and verify the initial pose before planning. The operator must have exclusive control, a clear workspace and the hardware stop within reach. Launching the console sends no motion command. Select **Plan pickup with GPT-6.3** to compute a fresh plan. Review the result, confirm locally and click **Start pickup** once. Only the right hand attempts the grasp. The controller supports the measured left arm posture with joint 20 passive. No saved preview can start a trial. The console never rearms the bridge.
+For [one supervised physical trial](docs/real-robot.md#one-supervised-trial), run `./prometheus pickup --real --execute`. The same console offers **Move to initial pose** from rest and **Return to rest pose** from initial before the trial. After a preset, follow the local bridge recovery procedure and verify the initial pose before planning. The operator must have exclusive control, a clear workspace and the hardware stop within reach. Launching the console sends no motion command. Select **Plan pickup with GPT-6.3** to compute a fresh plan. Review the result, confirm locally and click **Start pickup** once. Only the right hand attempts the grasp. The controller supports the measured left arm posture with joint 20 passive. No saved preview can start a trial. The console never rearms the bridge.
 
 #### Coffee console
 

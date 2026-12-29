@@ -5,77 +5,37 @@ dex3_g1_server_v3_panico}.py and wla/{roda_wla_real,tato_dex3}.py.
 No leg, walking, left hand, gain override or remote rearm interface.
 """
 
-from dataclasses import dataclass
 from threading import Condition, Event, Thread
 from time import monotonic, time
 
 import numpy as np
 import zmq
 
-from real_thermal import Temperatures, read_temperatures
+from real_thermal import Temperatures as Temperatures
+from real_thermal import read_temperatures
+from robot_signals import (
+    ARM_KD,
+    ARM_KP,
+    HAND_KD,
+    HAND_KP,
+    State,
+    bounded_gravity,
+    bounded_targets,
+)
+from robot_signals import ARM_SPEED as ARM_SPEED
+from robot_signals import HAND_MAX as HAND_MAX
+from robot_signals import HAND_MIN as HAND_MIN
+from robot_signals import HAND_SPEED as HAND_SPEED
+from robot_signals import contact_kpa as contact_kpa
+from robot_signals import finite_array as _array
 
 # SDK right hand = thumb, index, middle. In the MJCF it is thumb, middle, index.
 _HAND_ORDER = [0, 1, 2, 5, 6, 3, 4]  # self-inverse
 _ARM = slice(29, 36)
 _HAND = slice(36, 43)
-_ARM_MIN = np.array([-3.0892, -2.2515, -2.618, -1.0472, -1.97222, -1.61443, -1.61443])
-_ARM_MAX = np.array([2.6704, 1.5882, 2.618, 2.0944, 1.97222, 1.61443, 1.61443])
-ARM_SPEED = 0.25  # rad/s
-HAND_SPEED = 1.0
-# Thumb rotation fixed. Same 85% closure cap as the WLA executor.
-HAND_MIN = np.array([0, -0.92, -1.74, 0, 0, 0, 0]) * 0.85
-HAND_MAX = np.array([0, 0, 0, 1.57, 1.74, 1.57, 1.74]) * 0.85
-HAND_MAX[1] = 0.724312  # open thumb
-_TAU = np.array([10, 10, 10, 10, 3, 3, 3])
 # 6004 broadcasts every 0.5 s. The other streams need substantially tighter checks.
 _FRESH = {6001: 0.20, 6002: 0.20, 6004: 1.25, 6007: 0.20}
 _MAX_SILENCE = 0.1
-
-
-def _array(values, shape):
-    a = np.asarray(values, float)
-    if a.shape != shape or not np.isfinite(a).all():
-        raise RuntimeError(f"Expected finite values with shape {shape}")
-    return a
-
-
-def contact_kpa(reference, pressure):
-    """Right Dex3 pad sums above unloaded reference, with unpopulated channels excluded.
-
-    Pairs of pads for thumb, middle and index, followed by three palm pads.
-    This is contact evidence, not a load or slip measurement.
-    """
-    base = _array(reference, (9, 12))
-    current = _array(pressure, (9, 12))
-    valid = (base > 50_000) & (current > 50_000)
-    if not valid[:2].any() or not valid[2:6].any():
-        raise RuntimeError("Missing thumb or opposing finger pressure channels")
-    return (np.maximum(current - base, 0) * valid).sum(axis=1) / 1000
-
-
-@dataclass(frozen=True)
-class State:
-    """Positions and velocities in engine order. Unused left hand indices are zero."""
-
-    q: np.ndarray
-    dq: np.ndarray
-    mode: str
-    mode_machine: int
-    panic: bool
-    gpio_ok: bool
-    reason: str
-    rpy: np.ndarray
-    temperature: float
-    pressure: np.ndarray | None
-    hand_time: float
-    thermal: Temperatures | None = None
-    thermal_block: str = "Motor temperatures unavailable."
-
-    @property
-    def ready(self):
-        return (self.mode == "loco" and not self.panic and self.gpio_ok
-                and self.thermal is not None and monotonic() < self.thermal.expires
-                and not self.thermal_block)
 
 
 def _state(messages, now, thermal):
@@ -131,17 +91,16 @@ def _commands(start, arm, fingers, gravity):
         mc[i] = _motor(start.q[i], kp, kd, mode=1)
     # arm_sdk takes both arms. Hold the measured left pose with the panel's
     # gains. Never target the nominal left preset or energize passive joint 20.
-    tau = np.zeros(14) if gravity is None else _array(gravity, (14,))
+    tau = bounded_gravity(gravity)
     for i in range(15, 29):
         if i == 20:
             mc[i] = _motor(start.q[i], mode=1)
             continue
         j = (i - 15) % 7
-        kp, kd = (40, 1.5) if j >= 4 else (80, 3)
         q = start.q[i] if i < 22 else arm[j]
-        mc[i] = _motor(q, kp, kd, float(np.clip(tau[i - 15], -_TAU[j], _TAU[j])), mode=1)
+        mc[i] = _motor(q, ARM_KP[j], ARM_KD[j], tau[i - 15], mode=1)
     body = dict(mode_pr=1, mode_machine=start.mode_machine, motor_cmd=mc)
-    hand = [_motor(q, 0.5, 0.1, mode=16 | i) for i, q in enumerate(fingers[_HAND_ORDER])]
+    hand = [_motor(q, HAND_KP, HAND_KD, mode=16 | i) for i, q in enumerate(fingers[_HAND_ORDER])]
     return {"topic": "rt/arm_sdk", "data": body}, {
         "topic": "rt/dex3/right/cmd",
         "data": {"motor_cmd": hand},
@@ -378,19 +337,10 @@ class Bridge:
                 raise RuntimeError("Arm the writable bridge before sending commands")
             try:
                 state = self._check()
-                arm, hand = _array(arm, (7,)), _array(hand, (7,))
-                if np.any((arm < _ARM_MIN) | (arm > _ARM_MAX)):
-                    raise RuntimeError("Arm target outside joint limits")
-                if np.any((hand < HAND_MIN) | (hand > HAND_MAX)):
-                    raise RuntimeError("Dex3 target outside mug grip limits")
                 now = monotonic()
-                dt = min(now - self._last, 0.05)
-                arm = self._arm + np.clip(arm - self._arm, -ARM_SPEED * dt, ARM_SPEED * dt)
-                lo = np.maximum(self._hand - HAND_SPEED * dt, state.q[_HAND] - 0.25)
-                hi = np.minimum(self._hand + HAND_SPEED * dt, state.q[_HAND] + 0.25)
-                if np.any(lo > hi):
-                    raise RuntimeError("Dex3 moved outside the target envelope")
-                hand = np.clip(hand, lo, hi)
+                arm, hand = bounded_targets(
+                    arm, hand, self._arm, self._hand, state.q[_HAND], now - self._last
+                )
                 messages = _commands(self._start, arm, hand, gravity)
                 for sock, msg in zip(self._outputs, messages):
                     sock.send_json(msg, zmq.NOBLOCK, allow_nan=False)

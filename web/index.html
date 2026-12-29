@@ -113,6 +113,14 @@
         </div>
         <h1 id="task-name">Pick up the mug</h1>
         <p id="message" role="status">Waiting for the station</p>
+        <section id="astra-review" aria-label="Astra pickup review" role="status" aria-atomic="true" hidden>
+          <div class="row">
+            <h2>Astra review</h2>
+            <span class="badge" id="review-result"></span>
+          </div>
+          <p id="review-reason"></p>
+          <p class="caption">Check the camera images to verify the result.</p>
+        </section>
         <button id="run-gpt" hidden disabled>Run all 5 stages</button>
         <button id="locate" disabled>
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -124,6 +132,8 @@
         <button id="plan-pickup" hidden disabled aria-describedby="pickup-status">Plan pickup with GPT-6.3</button>
         <p id="pickup-status" class="caption" role="status" hidden></p>
         <p id="source" class="caption"></p>
+        <p id="guide-notice" class="caption" role="status" hidden></p>
+        <p id="review-notice" class="caption" hidden>After the stop is confirmed, Astra will review four head images covering approach, closure, lift and lowering, along with hand telemetry.</p>
         <p id="planning-issues" class="caption" hidden></p>
         <div id="pose-controls" hidden>
           <label id="pose-check" hidden>
@@ -143,13 +153,14 @@
         </div>
         <div id="controls" hidden>
           <div id="table-check" hidden>
-            <label for="table-measured">Measured tabletop minus pelvis height (mm)</label>
+            <label for="table-measured" id="table-label">Measured tabletop minus pelvis height (mm)</label>
             <input id="table-measured" type="number" min="-200" max="200" step="any" autocomplete="off">
             <p class="caption" id="table-match"></p>
           </div>
           <label>
             <input type="checkbox" id="confirm" disabled autocomplete="off">
-            <span>I am at Prometheus with the physical stop in reach. I checked the empty, unbreakable 70 mm mug, its position and handle to the robot’s <strong>left</strong>. Everyone is clear, no other controller is running and joint 20 stays passive.</span>
+            <span id="real-confirmation">I am at Prometheus with the physical stop in reach. I checked the empty, unbreakable 70 mm mug, its position and handle to the robot’s <strong>left</strong>. Everyone is clear, no other controller is running and joint 20 stays passive.</span>
+            <span id="sim-confirmation" hidden>I checked the simulated mug, its position and handle to the robot’s <strong>left</strong>. This trial moves only the MuJoCo model.</span>
           </label>
           <button id="start-pickup" disabled aria-describedby="pickup-help">Start pickup</button>
           <p id="pickup-help" class="caption">One click starts the pickup. Stay here and supervise. Stop robot or Escape requests a stop. Use the physical stop for emergencies.</p>

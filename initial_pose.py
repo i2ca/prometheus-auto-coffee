@@ -71,7 +71,7 @@ def status(host):
 
 def run(station, path):
     """Called only by the station owner after a confirmed, single-use request."""
-    host = station.args.robot_host
+    host = station.robot.args.robot_host
     preset, label = POSES[path]
     if station.cancelled.is_set():
         return

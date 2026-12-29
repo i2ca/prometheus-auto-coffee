@@ -15,10 +15,12 @@ Usage: ./prometheus [command] [options]
   head [--video]            Fixed sequence with GPT localization via head camera only
   head --real --stages 1    Web console for the physical G1 (read-only by default)
   pickup-check              Open right-hand mug planning with live telemetry, no motion
-  pickup                    Real G1 stage 1 console with measured posture and GPT decisions
-  pickup --enable-poses     Supervised physical Jetson poses and read-only pickup planning
-  pickup --execute          Initial and rest poses plus one supervised physical pickup
-  pickup --execute --level-table  Supervised pickup with depth, IMU and independent height check
+  pickup [--sim|--real]     Same Astra controller, simulated by default, planning only
+  pickup --sim --execute    Run a supervised mug pickup in MuJoCo with RGB-D and tactile feedback
+  pickup --real --execute   Enable supervised pickup on the physical G1
+  pickup --help             See --guide, --review, --cup X Y (simulation) and --video options
+  pickup --real --enable-poses  Supervised physical Jetson poses and read-only pickup planning
+  pickup --real --execute --level-table  Supervised pickup with depth, IMU and independent height check
   coffee                    Seven MuJoCo controls with live read-only Prometheus feedback
   gpt --real --stages 1     Same physical console, head camera only
   head --real --help        Calibration and supervised trial options
@@ -46,7 +48,7 @@ if [ ! -x .venv/bin/python ]; then
 fi
 case "$mode" in
   pickup)
-    exec .venv/bin/python real.py --real --pickup --port 0 --open-browser "$@"
+    exec .venv/bin/python real.py --pickup --port 0 "$@"
     ;;
   coffee)
     if [ "$#" -ne 0 ]; then echo 'Usage: ./prometheus coffee' >&2; exit 2; fi

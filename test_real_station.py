@@ -8,13 +8,15 @@ import numpy as np
 import pytest
 
 import real
+import real_config
+from robot_io import PrometheusIO
 from station import Handler
 
 
 @pytest.fixture
 def offline(tmp_path):
     args = real.parse(["--dashboard-demo"])
-    return real.Station(real.RecordedHead(), None, args, tmp_path)
+    return real.Station(None, args, tmp_path)
 
 
 def test_demo_no_live_actions(offline, monkeypatch):
@@ -103,7 +105,8 @@ def test_shadow_without_calibration_keeps_pixel_preview(tmp_path, monkeypatch):
         raise RuntimeError("no telemetry")
 
     bridge = SimpleNamespace(read=no_state, telemetry=no_state)
-    app = real.Station(real.RecordedHead(), bridge, real.parse(["--real"]), tmp_path)
+    args = real.parse(["--real"])
+    app = real.Station(PrometheusIO(real.RecordedHead(), bridge, args), args, tmp_path)
     app.command("/api/locate")
     app.process()
     s = app.snapshot()
@@ -147,9 +150,9 @@ def test_launcher_real_mode_is_opt_in():
 def test_coffee_console_actions_are_simulation_only(action, tmp_path, monkeypatch):
     import sim_dashboard
 
-    monkeypatch.setattr(real.real_config, "default_bench", lambda: None)
+    monkeypatch.setattr(real_config, "default_bench", lambda: None)
     args = real.parse(["--real", "--coffee-console"])
-    app = real.Station(real.RecordedHead(), None, args, tmp_path)
+    app = real.Station(PrometheusIO(real.RecordedHead(), None, args), args, tmp_path)
     calls = []
 
     def run(selected, folder, cancelled, publish):

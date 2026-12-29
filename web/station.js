@@ -7,7 +7,9 @@ const context = canvas.getContext("2d");
 const button = el("start-pickup");
 const confirmBox = el("confirm");
 const now = () => performance.now();
-const locateBlocked = ["locating", "inspecting", "deciding", "checking", "planning", "moving", "latching", "stopped", "finished"];
+const trialEnded = ["latching", "reviewing", "stopped", "finished"];
+const locateBlocked = ["locating", "inspecting", "deciding", "checking", "planning", "moving", ...trialEnded];
+const simPickup = data => data?.pickup && data.backend === "sim";
 const modes = {
   gpt: ["GPT-6.3 · Simulation", "good", "Choose the last stage. GPT-6.3 selects each action from simulated images. Each run uses model quota. No physical robot is connected."],
   demo: ["Demo · Motion off", "", "Uses a recorded observation. No model call or motor commands."],
@@ -186,7 +188,7 @@ async function previewStage(stage) {
 function updateTasks(data) {
   if (data.pickup) {
     el("tasks").hidden = true;
-    show("camera-title", "Prometheus · Head camera");
+    show("camera-title", simPickup(data) ? "MuJoCo · Head camera" : "Prometheus · Head camera");
     return;
   }
   if (!data.tasks) return;
@@ -302,7 +304,7 @@ function updateReadings(data) {
   const bridge = data.bridge;
   const gpt = data.mode === "gpt";
   const demo = data.mode === "demo" || gpt;
-  show("feedback-title", gpt ? "Simulation progress" : "Robot feedback");
+  show("feedback-title", gpt ? "Simulation progress" : simPickup(data) ? "Simulation feedback" : "Robot feedback");
   show("confidence-label", gpt ? "Source" : "Confidence");
   show("sensor", data.camera.sensor || "");
   const issues = data.planning_issues || [];
@@ -343,7 +345,7 @@ function updateReadings(data) {
       " · Surface sectors " + depth.surface_sectors + "/16" : "";
     const surface = depth.surface;
     if (surface) {
-      const heading = (data.mode === "execute" ? "Physical · " : "Shadow · ") +
+      const heading = (simPickup(data) ? "MuJoCo · " : data.mode === "execute" ? "Physical · " : "Shadow · ") +
         "Level table Z at mug " + (surface.level_z_m * 1000).toFixed(1) +
         " mm relative to pelvis · Before alignment " + (surface.z_m * 1000).toFixed(1) +
         " mm · IMU correction " + surface.tilt_difference_deg.toFixed(1) +
@@ -361,16 +363,17 @@ function updateReadings(data) {
   show("bridge", demo ? "Demo" : bridge.ok ? bridge.mode || "Online" : "Offline",
        demo ? "" : bridge.ok ? "good" : "bad");
   const start = bridge.start_issues;
-  el("start-row").hidden = !data.pickup && data.mode !== "shadow";
+  const checkingStart = !data.pickup || (data.phase !== "moving" && !trialEnded.includes(data.phase));
+  el("start-row").hidden = !checkingStart || (!data.pickup && data.mode !== "shadow");
   show("start-pose", !start ? "Unavailable" : start.length ? "Check pose" :
        bridge.right_at_rest ? "Rest · Shadow OK" : "Shadow OK",
        !start ? "" : start.length ? "warn" : "good");
   if (data.pickup) show("start-pose", ({rest: "Rest", initial: "Initial", other: "Other"})[bridge.right_pose] ||
     "Unavailable", start && !start.length ? "good" : "warn");
-  el("start-details").hidden = (!data.pickup && data.mode !== "shadow") || !start?.length;
+  el("start-details").hidden = el("start-row").hidden || !start?.length;
   show("start-details", start?.join(" · ") || "", "warn");
   const readings = bridge.pickup_start;
-  el("shoulder-row").hidden = el("finger-row").hidden = !readings || data.phase === "moving";
+  el("shoulder-row").hidden = el("finger-row").hidden = !readings || !checkingStart;
   if (readings) {
     const {shoulder_error_rad: pitch, shoulder_limit_rad: maxPitch,
            finger_speed_rad_s: speed, finger_limit_rad_s: maxSpeed} = readings;
@@ -436,13 +439,31 @@ function updateReadings(data) {
   el("history").hidden = !events.length;
 }
 
+function updateReview(data) {
+  const review = data.astra_review;
+  el("guide-notice").hidden = !data.guide_enabled || trialEnded.includes(data.phase);
+  show("guide-notice", data.guide_status ||
+    "Astra checks a new image and joint readings during approach. If approval is missing, the trial stops before the fingers close.");
+  el("review-notice").hidden = !(data.pickup && data.review_enabled && data.mode === "execute") ||
+    trialEnded.includes(data.phase);
+  el("astra-review").hidden = !data.pickup || !review;
+  if (!data.pickup || !review) return;
+  const [result, tone] = review.outcome === "lift_observed" ? ["Lift observed", "good"] :
+    review.outcome === "no_lift" ? ["No lift observed", "bad"] : ["Uncertain", "warn"];
+  show("review-result", result, tone);
+  show("review-reason", review.reason || "");
+}
+
 function updateTask(data) {
   const [mode, tone, source] = modes[data.mode];
   const pose = data.mode === "pose";
   const pickup = data.pickup;
+  const simulated = simPickup(data);
   const poseSession = data.poses_enabled;
   document.body.dataset.mode = data.mode;
+  document.body.toggleAttribute("data-sim-pickup", !!simulated);
   document.body.toggleAttribute("data-pickup", !!pickup);
+  updateReview(data);
   const gpt = data.mode === "gpt";
   const stage = data.current_stage;
   show("task-kind", gpt ? "MuJoCo · GPT-6.3" : pose ? "Jetson · Both arms" : "Stage 01 · Right hand");
@@ -450,22 +471,29 @@ function updateTask(data) {
     pose ? "Robot poses" : "Pick up the mug");
   el("locate").hidden = pose || gpt;
   el("run-gpt").hidden = !gpt;
-  el("pose-controls").hidden = !poseSession && !pickup && data.mode !== "shadow";
+  el("pose-controls").hidden = simulated || (!poseSession && !pickup && data.mode !== "shadow");
   el("initial-pose").hidden = el("rest-pose").hidden = !!data.coffee_console;
   el("pose-check").hidden = !poseSession || !(pickup ? data.pose_challenge : ["idle", "reported"].includes(data.phase));
   show("pose-note", pickup ? data.pose_block || "The Jetson moves both arms, hands and waist. Closing the page will not stop motion."
     : pose ? data.pose_block || "Rest lowers both arms and keeps the hands closed. Check clearance first."
     : "This session is read-only. Physical pose commands are unavailable.");
-  show("mode", mode, tone);
-  show("source", pickup ? "Locate sends one real image to GPT-6.3. Plan pickup takes a new image, then sends it again with measured joints, IMU and rim coordinates for a skill decision." : source);
+  if (simulated) {
+    show("mode", data.mode === "execute" ? "MuJoCo · Simulated pickup" : "MuJoCo · Planning only", "good");
+  } else {
+    show("mode", mode, tone);
+  }
+  show("source", pickup ? "Locate sends one " + (simulated ? "simulated" : "real") +
+    " head image to GPT-6.3 Astra. Planning sends a fresh image for localization and again with rim coordinates, joint, IMU and pressure data. Astra can request up to two more observations." : source);
   el("plan-pickup").hidden = el("pickup-status").hidden = !pickup;
   if (pickup) {
     const issues = [...(data.bridge.start_issues || []), ...(data.planning_issues || [])];
-    if (!data.bridge.ok) issues.unshift("Waiting for robot feedback");
+    if (!data.bridge.ok) issues.unshift(simulated ? "Waiting for simulation feedback" : "Waiting for robot feedback");
     if (!data.camera.ok) issues.unshift("Waiting for a live head image");
-    show("pickup-status", issues.length ? "Planning unavailable. " + issues.join(" · ") :
-      data.skills ? "GPT-6.3 · " + data.skills.join(" → ") :
-      "Plan pickup uses a fresh image and measured joints. It sends no motor commands.",
+    el("pickup-status").hidden = data.phase === "moving" || trialEnded.includes(data.phase);
+    const observation = data.observation_count > 1 ? "Observation " + data.observation_count + " of 3 · " : "";
+    show("pickup-status", observation + (issues.length ? "Planning unavailable. " + issues.join(" · ") :
+      data.skills ? "Astra · " + data.skills.join(" → ") :
+      "Planning sends no motor commands."),
       issues.length ? "warn" : "");
   }
   show("phase", data.phase[0].toUpperCase() + data.phase.slice(1),
@@ -473,7 +501,8 @@ function updateTask(data) {
           stopped: "bad", moving: "warn", rejected: "bad", unconfirmed: "bad",
           reported: "warn" })[data.phase] || "");
   if (["shadow", "execute", "pose_plan"].includes(data.mode) && Number.isFinite(data.decision_s)) {
-    show("phase", "Awaiting GPT · " + data.decision_s.toFixed(1) + " s", "warn");
+    show("phase", (data.phase === "reviewing" ? "Astra review · " : "Awaiting GPT · ") +
+      data.decision_s.toFixed(1) + " s", "warn");
   }
   show("message", data.message);
   show("locate-label", data.phase === "locating" ? "Locating…" :
@@ -482,20 +511,27 @@ function updateTask(data) {
   show("scene", data.phase === "inspecting" ? "Inspecting…" : "Inspect scene");
   el("controls").hidden = !pickup && data.mode !== "execute";
   el("table-check").hidden = !(data.level_table && data.mode === "execute");
+  show("table-label", (simulated ? "Simulated" : "Measured") + " tabletop minus pelvis height (mm)");
+  el("real-confirmation").hidden = simulated;
+  el("sim-confirmation").hidden = !simulated;
   el("confirm").parentElement.hidden = data.mode !== "execute";
   el("pickup-help").hidden = data.mode !== "execute" && !pickup;
-  if (pickup && data.pickup_blocks?.length) {
+  if (pickup && trialEnded.includes(data.phase)) {
+    el("pickup-help").hidden = true;
+  } else if (pickup && data.pickup_blocks?.length) {
     show("pickup-help", data.pickup_blocks.join(" · "), "warn");
   } else if (pickup && data.mode === "execute" && data.phase === "preview" && data.skills?.length) {
     show("pickup-help", "No executable path. " + data.message, "warn");
   } else if (pickup && data.mode === "execute" && ["idle", "preview", "reported"].includes(data.phase)) {
     show("pickup-help", "Select Plan pickup with GPT-6.3. The confirmation becomes available when the plan is Ready.");
+  } else if (simulated) {
+    show("pickup-help", "Keep this window in focus during the simulated pickup. Stop simulation or Escape ends the trial.");
   } else {
     show("pickup-help", "One click starts the pickup. Stay here and supervise. Stop robot or Escape requests a stop. Use the physical stop for emergencies.");
   }
   const simulation = gpt || data.coffee_console;
   el("stop").hidden = !poseSession && data.mode !== "execute" && !(simulation && data.simulation?.running);
-  show("stop-label", simulation ? "Stop simulation" : "Stop robot");
+  show("stop-label", simulation || simulated ? "Stop simulation" : "Stop robot");
 }
 
 // Draw in sensor pixels. CSS scales the image and marker together.
@@ -537,7 +573,7 @@ function drawFrame(bitmap) {
     });
     context.restore();
   }
-  if (!state?.target || ["moving", "latching", "locating", "stopped", "finished"].includes(state.phase)) return;
+  if (!state?.target || ["moving", "locating", ...trialEnded].includes(state.phase)) return;
   const [x, y] = state.target.uv;
   context.save();
   context.translate(x, y);
@@ -579,19 +615,22 @@ const poseReady = () => live() && state.poses_enabled && !active && !locating &&
 function refresh() {
   const fresh = currentState();
   const connected = live();
-  if (active && fresh && ["latching", "stopped", "finished"].includes(state.phase)) clearSession();
+  if (active && fresh && trialEnded.includes(state.phase)) clearSession();
   if (active && (!healthy() || !["ready", "moving"].includes(state.phase) ||
                  state.challenge !== active.challenge)) stopMotion();
   if (!fresh && state) {
+    const simulated = simPickup(state);
     state = null;
     show("phase", "Disconnected", "bad");
-    show("message", "Station data unavailable. Check the robot and the physical stop.");
+    show("message", simulated ? "Simulation data unavailable. Check the local console." :
+      "Station data unavailable. Check the robot and the physical stop.");
     for (const id of ["pixel", "confidence", "position", "bridge", "panic", "temperature", "contact", "step"]) {
       show(id, "—");
     }
     el("reason").hidden = true;
     el("start-row").hidden = el("start-details").hidden = el("tilt-row").hidden = true;
     el("rim-fit").hidden = el("depth-check").hidden = el("pickup-status").hidden = true;
+    el("astra-review").hidden = el("shoulder-row").hidden = el("finger-row").hidden = true;
     el("casing-row").hidden = el("winding-row").hidden = el("thermal-block").hidden = true;
     el("sim-result").hidden = true;
     el("planning-issues").hidden = el("inventory").hidden = true;
@@ -614,12 +653,12 @@ function refresh() {
     const elapsed = waiting ? state.decision_s : state.sim_time_s;
     show("age", Number.isFinite(elapsed) ? elapsed.toFixed(1) + " s" : "");
   } else {
-    show("feed", connected ? (state.mode === "demo" ? "Replay" : "Live") : "Offline",
+    show("feed", connected ? (state.mode === "demo" ? "Replay" : simPickup(state) ? "Simulated" : "Live") : "Offline",
          connected ? "good" : "bad");
     show("age", connected && Number.isFinite(state.camera.age_ms) ?
          state.camera.age_ms + " ms" : "");
   }
-  const locked = !fresh || !!active || ["moving", "latching", "checking"].includes(state.phase);
+  const locked = !fresh || !!active || ["moving", "latching", "checking", "reviewing"].includes(state.phase);
   if (locked && selectedStage) closePreview();
   const simBusy = simulationPending || !!state?.simulation?.running;
   const coffeeLocked = locked || simBusy || locating || locateBlocked.includes(state?.phase);
@@ -646,11 +685,13 @@ function refresh() {
   if (check.disabled) check.checked = false;
   el("rest-pose").disabled = check.disabled || !check.checked || (state?.pickup && state.bridge.right_pose !== "initial");
   el("initial-pose").disabled = check.disabled || !check.checked || (state?.pickup && state.bridge.right_pose !== "rest");
-  measuredTable.disabled = !!active;
+  measuredTable.disabled = !connected || !!active || trialEnded.includes(state?.phase);
   if (state?.level_table && state.mode === "execute") {
     const z = state.target?.table_offset_mm;
     const delta = Math.abs(measuredTable.valueAsNumber - z);
-    show("table-match", "Measure both heights from the floor in the initial pose. Enter their difference, not local Z at the mug. " +
+    const guidance = simPickup(state) ? "Enter the simulated bench height relative to the pelvis (+58 mm in the default scene). " :
+      "Measure both heights from the floor in the initial pose. Enter their vertical difference independently of the local Z estimate. ";
+    show("table-match", guidance +
          (Number.isFinite(z) ? "Estimated vertical difference " + z.toFixed(1) +
            " mm. " + (Number.isFinite(delta) ? "Discrepancy " + delta.toFixed(1) + " mm (limit 4 mm)." :
            "Agreement within 4 mm required.") :
@@ -659,8 +700,10 @@ function refresh() {
   confirmBox.disabled = !ready() || !!active;
   if (confirmBox.disabled && !active) confirmBox.checked = false;
   button.disabled = !!active || !(ready() && confirmBox.checked);
+  const simulated = document.body.hasAttribute("data-sim-pickup");
   show("start-pickup", active ? "Pickup running…" :
-       state?.pickup && state.mode !== "execute" ? "Physical pickup disabled" : "Start pickup");
+       state?.pickup && state.mode !== "execute" ? (simulated ? "Simulated pickup disabled" : "Physical pickup disabled") :
+       simulated ? "Start simulated pickup" : "Start pickup");
 }
 
 function clearSession() {
@@ -678,7 +721,9 @@ function stopMotion(force = false) {
     return;
   }
   clearSession();
-  api("stop", {}).catch(err => alertOperator("Stop not confirmed. Use the physical stop. " + err.message));
+  const warning = document.body.hasAttribute("data-sim-pickup") ?
+    "Simulation stop not confirmed. " : "Stop not confirmed. Use the physical stop. ";
+  api("stop", {}).catch(err => alertOperator(warning + err.message));
 }
 
 // A single confirmed click starts a supervised trial. A heartbeat can only
@@ -812,8 +857,8 @@ async function pollCamera() {
     cameraError = err.message;
   }
   refresh();
-  const physical = ["shadow", "execute", "pose", "pose_plan"].includes(state?.mode);
-  const interval = physical || (state?.mode === "gpt" && state.phase === "simulating") ? 40 : 100;
+  const streaming = ["shadow", "execute", "pose", "pose_plan"].includes(state?.mode);
+  const interval = streaming || (state?.mode === "gpt" && state.phase === "simulating") ? 40 : 100;
   setTimeout(pollCamera, Math.max(20, (cameraError ? 450 : interval) - (now() - started)));
 }
 
